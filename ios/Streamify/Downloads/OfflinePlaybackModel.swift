@@ -57,7 +57,7 @@ final class OfflinePlaybackModel: ObservableObject {
     private let defaults: UserDefaults
     private let observers = OfflinePlaybackObservers()
     private var generation = UUID()
-    private let carPlayOwner = UUID()
+    private var carPlayOwner = UUID()
     private var seekController: OfflineSeekController?
     private var itemID: UUID?
     private var wantsPlayback = false
@@ -260,6 +260,7 @@ final class OfflinePlaybackModel: ObservableObject {
     func teardown() {
         capture(force: true)
         CarPlayPlaybackCoordinator.shared.detach(owner: carPlayOwner)
+        carPlayOwner = UUID()
         generation = UUID(); seekController?.cancel(); seekController = nil
         observers.clear(); player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
         isExternalPlaybackActive = false

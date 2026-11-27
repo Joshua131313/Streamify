@@ -178,7 +178,7 @@ jobs:
           # Keep suite assignments explicit so each screen check runs once.
           case "$TEST_SUITE" in
             carplay-video)
-              SELECTORS=(-only-testing:StreamifyTests/CarPlayPlaybackCoordinatorTests -only-testing:StreamifyTests/PlaybackBackgroundPolicyTests -only-testing:StreamifyTests/OfflinePlaybackTests -only-testing:StreamifyTests/AppQuickActionTests -only-testing:StreamifyUITests/MediaWatchFlowTests -only-testing:StreamifyUITests/OfflinePlayerFlowTests/testCachedPosterAndActualLocalPlaybackControls)
+              SELECTORS=(-only-testing:StreamifyTests/CarPlayPlaybackCoordinatorTests -only-testing:StreamifyTests/NativePlaybackBackgroundTests -only-testing:StreamifyTests/PlaybackBackgroundPolicyTests -only-testing:StreamifyTests/OfflinePlaybackTests -only-testing:StreamifyTests/AppQuickActionTests -only-testing:StreamifyUITests/MediaWatchFlowTests -only-testing:StreamifyUITests/OfflinePlayerFlowTests/testCachedPosterAndActualLocalPlaybackControls)
               ;;
             chat-focus-recheck)
               SELECTORS=(-only-testing:StreamifyUITests/SportsChatFlowTests/testOpeningChatFocusesVisibleComposerAndReopeningFocusesAgain)

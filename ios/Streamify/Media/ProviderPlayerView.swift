@@ -88,7 +88,7 @@ private final class NativePlaybackTimeObservation {
 }
 
 @MainActor
-private final class NativePlaybackModel: ObservableObject {
+final class NativePlaybackModel: ObservableObject {
     @Published private(set) var player: AVPlayer?
     @Published private(set) var loading = false
     @Published private(set) var error: String?
@@ -105,10 +105,12 @@ private final class NativePlaybackModel: ObservableObject {
     private var restored = false
     private var restoring = false
     private var generation = UUID()
-    private let carPlayOwner = UUID()
+    private var carPlayOwner = UUID()
+    private var wantsPlayback = false
 
-    func load(_ url: URL, title: String = "Streamify", resumeSeconds: Double = 0, onProgress: ((Double, Double) -> Void)? = nil) async {
+    func load(_ url: URL, title: String = "Streamify", autoplay: Bool = true, resumeSeconds: Double = 0, onProgress: ((Double, Double) -> Void)? = nil) async {
         stop()
+        wantsPlayback = autoplay
         self.resumeSeconds = resumeSeconds
         self.onProgress = onProgress
         checkpoint = PlaybackCheckpoint(); restored = false; restoring = false
@@ -134,6 +136,7 @@ private final class NativePlaybackModel: ObservableObject {
             created.allowsExternalPlayback = true
             player = created
             CarPlayPlaybackCoordinator.shared.attach(player: created, title: title, owner: carPlayOwner,
+                onPlay: { [weak self] in self?.resume() },
                 onPause: { [weak self] in self?.pause() })
             externalPlaybackObservation = created.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] observed, _ in
                 Task { @MainActor [weak self] in
@@ -148,7 +151,7 @@ private final class NativePlaybackModel: ObservableObject {
                     case .readyToPlay:
                         self.loading = false
                         self.restoreIfPossible()
-                        self.player?.play()
+                        if self.wantsPlayback { self.player?.play() }
                     case .failed:
                         self.fail(ProviderPlaybackFailure.message(for: item.error, fallback: "iOS could not load this video. Try another source."))
                     case .unknown:
@@ -193,18 +196,34 @@ private final class NativePlaybackModel: ObservableObject {
         }
     }
 
-    func pause() { capture(force: true); player?.pause() }
+    func pause() { wantsPlayback = false; capture(force: true); player?.pause() }
+    private func resume() {
+        guard let player, let item = player.currentItem, item.status == .readyToPlay else { return }
+        wantsPlayback = true
+        if item.duration.seconds.isFinite, item.duration.seconds > 0,
+           player.currentTime().seconds >= item.duration.seconds - 0.1 {
+            let request = generation
+            player.seek(to: .zero) { [weak self] completed in
+                Task { @MainActor [weak self] in
+                    guard completed, let self, self.generation == request, self.wantsPlayback else { return }
+                    self.player?.play()
+                }
+            }
+        } else { player.play() }
+    }
 
     func pauseForBackground(isInBackground: Bool, preservingPlayback: Bool) {
         capture(force: true)
         guard PlaybackBackgroundPolicy.shouldPause(isInBackground: isInBackground,
             externalVideoActive: player?.isExternalPlaybackActive == true,
             preservingPlayback: preservingPlayback || CarPlayPlaybackCoordinator.shared.isCarPlaybackActive(owner: carPlayOwner)) else { return }
-        player?.pause()
+        wantsPlayback = false; player?.pause()
     }
     func stop() {
         capture(force: true)
         CarPlayPlaybackCoordinator.shared.detach(owner: carPlayOwner)
+        carPlayOwner = UUID()
+        wantsPlayback = false
         generation = UUID()
         statusObservation?.invalidate()
         statusObservation = nil
@@ -373,10 +392,12 @@ struct ProviderPlaybackSurface: View {
             } else if route == .nativeVideo {
                 Group {
                     if let systemPiP { SportsNativePlayerSurface(player: nativePlayback.player, pictureInPicture: systemPiP) }
-                    else { VideoPlayer(player: nativePlayback.player) }
+                    else { NativeVideoPlayerView(player: nativePlayback.player) }
                 }
                     .task(id: "\(url.absoluteString):\(reload):\(direct)") {
-                        await nativePlayback.load(url, title: playbackTitle, resumeSeconds: resumeSeconds, onProgress: onProgress)
+                        await nativePlayback.load(url, title: playbackTitle,
+                            autoplay: scenePhase != .background || preservePlaybackOnBackground,
+                            resumeSeconds: resumeSeconds, onProgress: onProgress)
                     }
                     .onDisappear { nativePlayback.stop() }
                 if nativePlayback.loading { loadingIndicator("Loading video…") }
