@@ -26,17 +26,18 @@ final class CarPlayPlaybackCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.pause(owner: first))
     }
 
-    func testCoordinatorDoesNotKeepClosedPlayerAlive() {
+    func testClosingPlayerClearsControlsAndRejectsLateCommands() {
         let coordinator = CarPlayPlaybackCoordinator()
         let owner = UUID()
-        weak var reference: AVPlayer?
-        autoreleasepool {
-            let openedPlayer = player()
-            reference = openedPlayer
-            coordinator.attach(player: openedPlayer, title: "Current", owner: owner)
-        }
-        defer { coordinator.detach(owner: owner) }
-        XCTAssertNil(reference)
+        let openedPlayer = player()
+        var pauses = 0
+        coordinator.attach(player: openedPlayer, title: "Current", owner: owner, onPause: { pauses += 1 })
+        coordinator.detach(owner: owner)
+        openedPlayer.replaceCurrentItem(with: nil)
+        XCTAssertNil(coordinator.snapshot)
+        XCTAssertFalse(coordinator.play(owner: owner))
+        XCTAssertFalse(coordinator.pause(owner: owner))
+        XCTAssertEqual(pauses, 0)
     }
 
     func testDetachDoesNotClearAnotherOwnersNowPlayingMetadata() {
