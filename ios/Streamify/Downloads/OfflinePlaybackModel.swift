@@ -214,10 +214,13 @@ final class OfflinePlaybackModel: ObservableObject {
     }
 
     private func setPlayback(_ playing: Bool) {
-        guard let player, isReady else { return }
+        guard let player else { return }
         if !playing {
+            // Remote controls are registered before AVPlayerItem becomes ready.
+            // Keep a pause during loading from being undone by prepareToPlay.
             wantsPlayback = false; player.pause(); capture(force: true)
         } else {
+            guard isReady else { return }
             wantsPlayback = true
             if finished { replay() }
             else if !seeking { player.playImmediately(atRate: rate) }
@@ -290,6 +293,7 @@ final class OfflinePlaybackModel: ObservableObject {
     }
     private func storageKey(_ id: UUID) -> String { "streamify.ios.offlinePlayback.\(id.uuidString)" }
     private func fail(_ problem: OfflineVideoError) {
+        CarPlayPlaybackCoordinator.shared.detach(owner: carPlayOwner)
         seekController?.cancel(); seeking = false
         wantsPlayback = false; player?.pause(); isPlaying = false; isBuffering = false
         videoError = problem; error = problem.localizedDescription

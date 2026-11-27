@@ -266,6 +266,8 @@ final class NativePlaybackModel: ObservableObject {
         }
     }
     private func fail(_ message: String) {
+        CarPlayPlaybackCoordinator.shared.detach(owner: carPlayOwner)
+        wantsPlayback = false
         player?.pause()
         loading = false
         error = message
