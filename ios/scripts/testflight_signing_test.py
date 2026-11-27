@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from testflight_signing import (SigningError, build_configuration, cleanup, private_write,
-                               read_certificate, validate_environment, validate_profile, verify_identity)
+                               read_certificate, validate_environment, validate_profile, verify_identity,
+                               CARPLAY_VIDEO_ENTITLEMENT, CARPLAY_ENTITLEMENTS_PATH,
+                               carplay_video_approved, validate_carplay_entitlements)
 
 
 TEAM = "AB12CD34EF"
@@ -176,6 +178,46 @@ class ConfigurationTests(unittest.TestCase):
     def test_duplicate_app_and_widget_profile_fails(self):
         with self.assertRaisesRegex(SigningError, "distinct provisioning"):
             build_configuration(validate_environment(environment(), BUNDLE), APP_PROFILE, APP_PROFILE)
+
+    def test_carplay_video_signing_requires_explicit_boolean_app_profile_approval(self):
+        config = validate_environment(environment(), BUNDLE)
+        for grant in (False, None, "true", "YES", 1, 0, [], {"enabled": True}):
+            with self.subTest(grant=grant):
+                entitlement = {CARPLAY_VIDEO_ENTITLEMENT: grant}
+                self.assertFalse(carplay_video_approved(entitlement))
+                overlay, _ = build_configuration(config, APP_PROFILE, WIDGET_PROFILE,
+                                                 app_entitlements=entitlement)
+                for target in ("Streamify", "StreamifyWidgets"):
+                    self.assertNotIn("CODE_SIGN_ENTITLEMENTS", overlay["targets"][target]["settings"]["base"])
+        for missing in (None, {}, [], "invalid"):
+            with self.subTest(missing=missing):
+                self.assertFalse(carplay_video_approved(missing))
+                overlay, _ = build_configuration(config, APP_PROFILE, WIDGET_PROFILE, app_entitlements=missing)
+                self.assertNotIn("CODE_SIGN_ENTITLEMENTS", overlay["targets"]["Streamify"]["settings"]["base"])
+
+    def test_approved_carplay_video_is_signed_for_app_only_and_leaves_export_unchanged(self):
+        config = validate_environment(environment(), BUNDLE)
+        _, previous_export = build_configuration(config, APP_PROFILE, WIDGET_PROFILE)
+        decoded = plistlib.loads(plistlib.dumps({CARPLAY_VIDEO_ENTITLEMENT: True}))
+        self.assertTrue(carplay_video_approved(decoded))
+        overlay, export = build_configuration(config, APP_PROFILE, WIDGET_PROFILE, app_entitlements=decoded)
+        self.assertEqual(overlay["targets"]["Streamify"]["settings"]["base"]["CODE_SIGN_ENTITLEMENTS"],
+                         CARPLAY_ENTITLEMENTS_PATH)
+        self.assertNotIn("CODE_SIGN_ENTITLEMENTS", overlay["targets"]["StreamifyWidgets"]["settings"]["base"])
+        self.assertEqual(export, previous_export)
+
+    def test_committed_carplay_entitlements_request_only_video(self):
+        path = Path(__file__).resolve().parents[1] / CARPLAY_ENTITLEMENTS_PATH
+        validate_carplay_entitlements(path.read_bytes())
+
+    def test_carplay_entitlements_reject_unapproved_capabilities_or_wrong_types(self):
+        for value in ({}, [], {CARPLAY_VIDEO_ENTITLEMENT: False}, {CARPLAY_VIDEO_ENTITLEMENT: "true"},
+                      {CARPLAY_VIDEO_ENTITLEMENT: 1},
+                      {CARPLAY_VIDEO_ENTITLEMENT: True, "com.apple.developer.carplay-audio": True}):
+            with self.subTest(value=value), self.assertRaises(SigningError):
+                validate_carplay_entitlements(plistlib.dumps(value))
+        with self.assertRaises(SigningError):
+            validate_carplay_entitlements(b"not-a-plist")
 
 
 class MaterialTests(unittest.TestCase):

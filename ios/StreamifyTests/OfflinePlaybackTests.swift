@@ -43,9 +43,15 @@ final class OfflinePlaybackTests: XCTestCase {
         let started = await settled(timeout: .seconds(30)) { model.isReady && model.isPlaying && !model.isBuffering }
         XCTAssertTrue(started, model.error ?? "Actual local fixture must begin playback")
         let player = try XCTUnwrap(model.player)
+        model.pauseForBackground(isInBackground: false)
+        XCTAssertGreaterThan(player.rate, 0, "A temporary loss of focus must not pause the actual player.")
+        model.pauseForBackground(preservingPlayback: true)
+        XCTAssertGreaterThan(player.rate, 0, "An active background session must retain playback.")
         model.pauseForBackground()
         let paused = await settled { !model.isPlaying }
         XCTAssertTrue(paused)
+        model.pauseForBackground(isInBackground: false, preservingPlayback: true)
+        XCTAssertEqual(player.rate, 0, "Lifecycle changes must never restart a user-paused player.")
         model.seek(to: 3.3)
         await assertSeek(model, player: player, target: 3.3)
 

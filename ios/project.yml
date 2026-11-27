@@ -28,6 +28,7 @@ targets:
         excludes:
           - Resources/Info.plist
           - Resources/PrivacyInfo.xcprivacy
+          - Resources/CarPlay.entitlements
       - path: Streamify/Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
     dependencies:

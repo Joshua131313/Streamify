@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import CarPlay
 
 enum DownloadStatus: String, Codable, Sendable { case downloading, completed, cancelled, failed }
 
@@ -1220,6 +1221,10 @@ final class DownloadAppDelegate: NSObject, UIApplicationDelegate {
         options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
         if connectingSceneSession.role == .windowApplication { configuration.delegateClass = AppQuickActionSceneDelegate.self }
+        if connectingSceneSession.role == .carTemplateApplication {
+            configuration.sceneClass = CPTemplateApplicationScene.self
+            configuration.delegateClass = CarPlaySceneDelegate.self
+        }
         return configuration
     }
 

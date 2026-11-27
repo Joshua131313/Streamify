@@ -211,12 +211,12 @@ struct OfflinePlayerView: View {
             await restoreSubtitles(for: item)
             guard !Task.isCancelled, current.id == item.id else { return }
             await model.load(item: item)
-            if scenePhase != .active { model.pauseForBackground() }
+            applyBackgroundPlaybackPolicy()
             showControls()
         }
         .onAppear {
             if originalBrightness == nil { originalBrightness = UIScreen.main.brightness }
-            pictureInPicture.onStopped = { if scenePhase != .active { model.pauseForBackground() } }
+            pictureInPicture.onStopped = { applyBackgroundPlaybackPolicy() }
         }
         .onDisappear {
             hideTask?.cancel(); cancelEdgeDrag()
@@ -233,8 +233,11 @@ struct OfflinePlayerView: View {
             if phase != .active {
                 hideTask?.cancel(); cancelEdgeDrag(); pinching = false; unlockVisible = false
                 scrubbing = false; seekPreview.hide()
-                if !pictureInPicture.active && !pictureInPicture.starting { model.pauseForBackground() }
             } else { showControls() }
+            applyBackgroundPlaybackPolicy()
+        }
+        .onChange(of: model.isExternalPlaybackActive) { _, _ in
+            applyBackgroundPlaybackPolicy()
         }
         .onChange(of: model.isPlaying) { _, _ in if controlsVisible { scheduleHide() } }
         .onChange(of: model.isReady) { _, ready in
@@ -249,6 +252,11 @@ struct OfflinePlayerView: View {
         .onChange(of: model.error) { _, error in if error != nil { scrubbing = false; seekPreview.hide() } }
         .onChange(of: showSubtitleImporter) { _, _ in cancelEdgeDrag() }
         .onChange(of: brightness) { _, value in UIScreen.main.brightness = CGFloat(value) }
+    }
+
+    private func applyBackgroundPlaybackPolicy() {
+        model.pauseForBackground(isInBackground: scenePhase == .background,
+            preservingPlayback: pictureInPicture.active || pictureInPicture.starting)
     }
 
     private var presentedPlayer: some View {

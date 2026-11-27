@@ -92,8 +92,10 @@ private final class NativePlaybackModel: ObservableObject {
     @Published private(set) var player: AVPlayer?
     @Published private(set) var loading = false
     @Published private(set) var error: String?
+    @Published private(set) var isExternalPlaybackActive = false
     private var statusObservation: NSKeyValueObservation?
     private var playbackObservation: NSKeyValueObservation?
+    private var externalPlaybackObservation: NSKeyValueObservation?
     private var failureObserver: NSObjectProtocol?
     private var endingObserver: NSObjectProtocol?
     private let timeObservation = NativePlaybackTimeObservation()
@@ -103,8 +105,9 @@ private final class NativePlaybackModel: ObservableObject {
     private var restored = false
     private var restoring = false
     private var generation = UUID()
+    private let carPlayOwner = UUID()
 
-    func load(_ url: URL, resumeSeconds: Double = 0, onProgress: ((Double, Double) -> Void)? = nil) async {
+    func load(_ url: URL, title: String = "Streamify", resumeSeconds: Double = 0, onProgress: ((Double, Double) -> Void)? = nil) async {
         stop()
         self.resumeSeconds = resumeSeconds
         self.onProgress = onProgress
@@ -130,6 +133,14 @@ private final class NativePlaybackModel: ObservableObject {
             let created = AVPlayer(playerItem: item)
             created.allowsExternalPlayback = true
             player = created
+            CarPlayPlaybackCoordinator.shared.attach(player: created, title: title, owner: carPlayOwner,
+                onPause: { [weak self] in self?.pause() })
+            externalPlaybackObservation = created.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] observed, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == request, self.player === observed else { return }
+                    self.isExternalPlaybackActive = observed.isExternalPlaybackActive
+                }
+            }
             statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == request else { return }
@@ -183,12 +194,22 @@ private final class NativePlaybackModel: ObservableObject {
     }
 
     func pause() { capture(force: true); player?.pause() }
+
+    func pauseForBackground(isInBackground: Bool, preservingPlayback: Bool) {
+        capture(force: true)
+        guard PlaybackBackgroundPolicy.shouldPause(isInBackground: isInBackground,
+            externalVideoActive: player?.isExternalPlaybackActive == true,
+            preservingPlayback: preservingPlayback || CarPlayPlaybackCoordinator.shared.isCarPlaybackActive(owner: carPlayOwner)) else { return }
+        player?.pause()
+    }
     func stop() {
         capture(force: true)
+        CarPlayPlaybackCoordinator.shared.detach(owner: carPlayOwner)
         generation = UUID()
         statusObservation?.invalidate()
         statusObservation = nil
         playbackObservation?.invalidate(); playbackObservation = nil
+        externalPlaybackObservation?.invalidate(); externalPlaybackObservation = nil
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
         failureObserver = nil
         if let endingObserver { NotificationCenter.default.removeObserver(endingObserver) }
@@ -197,6 +218,7 @@ private final class NativePlaybackModel: ObservableObject {
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
+        isExternalPlaybackActive = false
         loading = false
         onProgress = nil
     }
@@ -289,7 +311,7 @@ struct ProviderPlayerView: View {
                 }
                 AirPlayButton().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
             }.padding(.horizontal, 8)
-            ProviderPlaybackSurface(url: effectiveURL, reload: reload, direct: direct)
+            ProviderPlaybackSurface(url: effectiveURL, playbackTitle: title, reload: reload, direct: direct)
                 .id(effectiveURL)
             HStack(spacing: 16) {
                 Button { reload += 1 } label: { Label("Reload", systemImage: "arrow.clockwise") }
@@ -317,6 +339,7 @@ struct ProviderPlayerView: View {
 @MainActor
 struct ProviderPlaybackSurface: View {
     let url: URL
+    var playbackTitle = "Streamify"
     var reload: Int = 0
     var direct = false
     var referer: URL? = nil
@@ -353,7 +376,7 @@ struct ProviderPlaybackSurface: View {
                     else { VideoPlayer(player: nativePlayback.player) }
                 }
                     .task(id: "\(url.absoluteString):\(reload):\(direct)") {
-                        await nativePlayback.load(url, resumeSeconds: resumeSeconds, onProgress: onProgress)
+                        await nativePlayback.load(url, title: playbackTitle, resumeSeconds: resumeSeconds, onProgress: onProgress)
                     }
                     .onDisappear { nativePlayback.stop() }
                 if nativePlayback.loading { loadingIndicator("Loading video…") }
@@ -383,7 +406,14 @@ struct ProviderPlaybackSurface: View {
         .onDisappear { nativePlayback.stop() }
         .onChange(of: url) { _, _ in webFallbackURL = nil }
         .onChange(of: direct) { _, _ in webFallbackURL = nil }
-        .onChange(of: scenePhase) { _, phase in if phase != .active && !preservePlaybackOnBackground { nativePlayback.pause() } }
+        .onChange(of: scenePhase) { _, phase in
+            nativePlayback.pauseForBackground(isInBackground: phase == .background, preservingPlayback: preservePlaybackOnBackground)
+        }
+        .onChange(of: nativePlayback.isExternalPlaybackActive) { _, _ in
+            // Disconnecting AirPlay while the phone is locked must not leave
+            // ordinary local video playing in the background.
+            nativePlayback.pauseForBackground(isInBackground: scenePhase == .background, preservingPlayback: preservePlaybackOnBackground)
+        }
     }
 
     @ViewBuilder private func loadingIndicator(_ message: String) -> some View {

@@ -37,6 +37,7 @@ private final class OfflinePlaybackObservers {
 @MainActor
 final class OfflinePlaybackModel: ObservableObject {
     @Published private(set) var player: AVPlayer?
+    @Published private(set) var isExternalPlaybackActive = false
     @Published private(set) var isPlaying = false
     @Published private(set) var isReady = false
     @Published private(set) var isBuffering = false
@@ -56,6 +57,7 @@ final class OfflinePlaybackModel: ObservableObject {
     private let defaults: UserDefaults
     private let observers = OfflinePlaybackObservers()
     private var generation = UUID()
+    private let carPlayOwner = UUID()
     private var seekController: OfflineSeekController?
     private var itemID: UUID?
     private var wantsPlayback = false
@@ -77,6 +79,7 @@ final class OfflinePlaybackModel: ObservableObject {
 
     func load(item: DownloadItem) async {
         teardown()
+        let playbackTitle = item.title
         let request = UUID(); generation = request; itemID = item.id
         isBuffering = true; error = nil; videoError = nil; finished = false; wantsPlayback = true
         guard let url = item.fileURL else { fail(.missingFile); return }
@@ -121,6 +124,15 @@ final class OfflinePlaybackModel: ObservableObject {
             let created = AVPlayer(playerItem: item)
             created.allowsExternalPlayback = true
             player = created; observers.player = created
+            CarPlayPlaybackCoordinator.shared.attach(player: created, title: playbackTitle, owner: carPlayOwner,
+                onPlay: { [weak self] in self?.setPlayback(true) },
+                onPause: { [weak self] in self?.setPlayback(false) })
+            observers.observations.append(created.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] observed, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == request, self.player === observed else { return }
+                    self.isExternalPlaybackActive = observed.isExternalPlaybackActive
+                }
+            })
             seekController = OfflineSeekController(driver: AVPlayerOfflineSeekDriver(player: created)) { [weak self] result in
                 guard let self, self.generation == request else { return }
                 self.seeking = false
@@ -198,8 +210,12 @@ final class OfflinePlaybackModel: ObservableObject {
     }
 
     func togglePlayback() {
+        setPlayback(!(isPlaying || wantsPlayback))
+    }
+
+    private func setPlayback(_ playing: Bool) {
         guard let player, isReady else { return }
-        if isPlaying || wantsPlayback {
+        if !playing {
             wantsPlayback = false; player.pause(); capture(force: true)
         } else {
             wantsPlayback = true
@@ -233,12 +249,20 @@ final class OfflinePlaybackModel: ObservableObject {
         if group === audioGroup { selectedAudioOption = option }
         if group === subtitleGroup { selectedSubtitleOption = option }
     }
-    func pauseForBackground() { wantsPlayback = false; player?.pause(); capture(force: true) }
+    func pauseForBackground(isInBackground: Bool = true, preservingPlayback: Bool = false) {
+        capture(force: true)
+        guard PlaybackBackgroundPolicy.shouldPause(isInBackground: isInBackground,
+            externalVideoActive: player?.isExternalPlaybackActive == true,
+            preservingPlayback: preservingPlayback || CarPlayPlaybackCoordinator.shared.isCarPlaybackActive(owner: carPlayOwner)) else { return }
+        wantsPlayback = false; player?.pause()
+    }
 
     func teardown() {
         capture(force: true)
+        CarPlayPlaybackCoordinator.shared.detach(owner: carPlayOwner)
         generation = UUID(); seekController?.cancel(); seekController = nil
         observers.clear(); player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
+        isExternalPlaybackActive = false
         isPlaying = false; isReady = false; isBuffering = false; wantsPlayback = false
         restored = false; seeking = false; resumePoint = 0; position = 0; duration = 0; finished = false
         audioGroup = nil; subtitleGroup = nil; selectedAudioOption = nil; selectedSubtitleOption = nil

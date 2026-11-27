@@ -23,6 +23,10 @@ class SigningError(ValueError):
     pass
 
 
+CARPLAY_VIDEO_ENTITLEMENT = "com.apple.developer.carplay-video"
+CARPLAY_ENTITLEMENTS_PATH = "Streamify/Resources/CarPlay.entitlements"
+
+
 def require(condition, message):
     if not condition:
         raise SigningError(message)
@@ -101,7 +105,22 @@ def validate_profile(profile, team, bundle, certificate, label, now=None):
     return profile_uuid
 
 
-def build_configuration(config, app_profile, widget_profile):
+def carplay_video_approved(entitlements):
+    # Do not treat strings, numbers, or a widget's capabilities as approval.
+    return isinstance(entitlements, dict) and entitlements.get(CARPLAY_VIDEO_ENTITLEMENT) is True
+
+
+def validate_carplay_entitlements(data):
+    try:
+        requested = plistlib.loads(data)
+    except Exception:
+        raise SigningError("CarPlay signing entitlements must be a valid property list.") from None
+    require(isinstance(requested, dict) and set(requested) == {CARPLAY_VIDEO_ENTITLEMENT} and
+            requested[CARPLAY_VIDEO_ENTITLEMENT] is True,
+            "CarPlay signing must request only the approved video entitlement.")
+
+
+def build_configuration(config, app_profile, widget_profile, *, app_entitlements=None):
     require(app_profile != widget_profile, "App and widget must use distinct provisioning profiles.")
     targets = {}
     for target, bundle, profile in (("Streamify", config["bundle"], app_profile),
@@ -113,6 +132,8 @@ def build_configuration(config, app_profile, widget_profile):
             "CODE_SIGN_IDENTITY": "Apple Distribution",
             "PROVISIONING_PROFILE_SPECIFIER": profile,
         }}}
+    if carplay_video_approved(app_entitlements):
+        targets["Streamify"]["settings"]["base"]["CODE_SIGN_ENTITLEMENTS"] = CARPLAY_ENTITLEMENTS_PATH
     overlay = {"include": ["project.yml"], "targets": targets}
     export = dict(method="app-store-connect", destination="export", signingStyle="manual",
                   teamID=config["team"], signingCertificate="Apple Distribution",
@@ -169,6 +190,7 @@ def prepare(ios, folder):
     run_checked(["openssl", "x509", "-checkend", "0", "-noout"],
                 "Distribution certificate has expired.", certificate_pem)
     profile_ids = []
+    decoded_profiles = []
     for label, bundle, secret, filename in (
         ("App", config["bundle"], "IOS_PROFILE_BASE64", "app.mobileprovision"),
         ("Widget", config["widget"], "IOS_WIDGET_PROFILE_BASE64", "widget.mobileprovision"),
@@ -182,7 +204,15 @@ def prepare(ios, folder):
         except Exception:
             raise SigningError(f"{label}: invalid provisioning profile data.") from None
         profile_ids.append(validate_profile(profile, config["team"], bundle, certificate, label))
-    overlay, export = build_configuration(config, *profile_ids)
+        decoded_profiles.append(profile)
+    app_entitlements = decoded_profiles[0]["Entitlements"]
+    if carplay_video_approved(app_entitlements):
+        try:
+            requested = (ios / CARPLAY_ENTITLEMENTS_PATH).read_bytes()
+        except OSError:
+            raise SigningError("Approved CarPlay video profile requires the app's CarPlay.entitlements file.") from None
+        validate_carplay_entitlements(requested)
+    overlay, export = build_configuration(config, *profile_ids, app_entitlements=app_entitlements)
     if config["upload"]:
         key = config["material"]["ASC_API_KEY_P8_BASE64"]
         # Apple's .p8 is an EC key. `ec -check` works with both LibreSSL and OpenSSL;

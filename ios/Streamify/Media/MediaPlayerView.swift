@@ -65,7 +65,7 @@ struct MediaPlayerView: View {
                     let identity = PlaybackIdentity(mediaKey: media.key, season: season, episode: episode)
                     let session = loadID
                     let resume = identity.resumeSeconds(from: library.history.first { $0.id == media.key })
-                    ProviderPlaybackSurface(url: url, reload: reload, direct: direct, referer: referer,
+                    ProviderPlaybackSurface(url: url, playbackTitle: media.title, reload: reload, direct: direct, referer: referer,
                         resumeSeconds: resume, onProgress: { position, duration in
                             // A detached old player must never overwrite the newly selected episode.
                             guard session == loadID, identity.season == season, identity.episode == episode else { return }

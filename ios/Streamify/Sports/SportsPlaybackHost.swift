@@ -299,7 +299,7 @@ private struct SportsPlaybackOverlay: View {
         let layout = SportsPlayerVideoLayout(size: size, safeArea: session.safeAreaInsets)
         let controlsVisible = !layout.isLandscape || landscapeControlsVisible
         return ZStack(alignment: .topLeading) {
-            ProviderPlaybackSurface(url: item.url, reload: session.reload, direct: session.direct,
+            ProviderPlaybackSurface(url: item.url, playbackTitle: item.title, reload: session.reload, direct: session.direct,
                 preservePlaybackOnBackground: true, preferProviderControlsFullscreen: true, systemPiP: pictureInPicture,
                 loadingGame: item.game, loadingSubtitle: session.sourceTitle)
                 .id(item.id)

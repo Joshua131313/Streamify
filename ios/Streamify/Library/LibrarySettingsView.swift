@@ -139,6 +139,7 @@ struct SettingsView: View {
             }.listRowBackground(AppTheme.panel)
             Section("Default video provider") {
                 Picker("Provider", selection: $serverID) { ForEach(settings.servers) { Text($0.label).tag($0.id) } }.tint(AppTheme.foreground).disabled(!profiles.canEditProfiles)
+                NavigationLink { CarPlayVideoHelpView() } label: { Label("CarPlay video", systemImage: "car.side") }
             }.listRowBackground(AppTheme.panel)
             Section {
                 Toggle("Followed teams go live", isOn: Binding(get: { settings.liveTeamAlerts }, set: { enabled in
