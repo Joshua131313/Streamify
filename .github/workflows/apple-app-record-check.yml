@@ -14,8 +14,8 @@ jobs:
       - name: Retrieve the tested private revision
         shell: bash
         env:
-          PINNED_ARCHIVE_URL: ${{ secrets.NEIGHBOURLY_TF_173B2109_SOURCE }}
-          PINNED_ARCHIVE_SHA256: 'e91012d9da2fa40b14abff00297a25e76db714eea604207c45f43ce95bf414a2'
+          PINNED_ARCHIVE_URL: ${{ secrets.NEIGHBOURLY_TF_D4A9CC67_SOURCE }}
+          PINNED_ARCHIVE_SHA256: '1c39eb5af3c9a0c98676db7b5dd95f890b4b2f3ed2698fa72b4021fc615d37de'
         run: |
           umask 077
           work=$(mktemp -d "$RUNNER_TEMP/ios-beta.XXXXXXXX")
@@ -39,7 +39,7 @@ jobs:
           RELEASE_UPLOAD: 'true'
           IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          NEIGHBOURLY_PROFILE_BASE64: ${{ secrets.NEIGHBOURLY_TF_173B2109_PROFILE }}
+          NEIGHBOURLY_PROFILE_BASE64: ${{ secrets.NEIGHBOURLY_TF_D4A9CC67_PROFILE }}
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
@@ -51,7 +51,7 @@ jobs:
           
           TEAM_ID=FFKVRZ37V7
           BUNDLE_ID=com.neighbourly.marketplace
-          BUILD_NUMBER=2
+          BUILD_NUMBER=3
           UPLOAD=${RELEASE_UPLOAD:-false}
           
           fail() {
@@ -280,7 +280,7 @@ jobs:
           
           if [[ $UPLOAD == true ]]; then
             cd "$work"
-            step 'Uploading Neighbourly build 2 to App Store Connect' xcrun altool --upload-app --type ios \
+            step 'Uploading Neighbourly build 3 to App Store Connect' xcrun altool --upload-app --type ios \
               --file "$ipa" --apiKey "$ASC_API_KEY_ID" --apiIssuer "$ASC_API_ISSUER_ID"
             printf 'Apple accepted the upload for processing.\n'
           else
