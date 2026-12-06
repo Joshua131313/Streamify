@@ -1,289 +1,108 @@
-name: Signed iOS beta
+name: Assign internal iOS beta
 on:
   push:
     branches: ['codex/ios-app-record-check']
     paths: ['.github/workflows/apple-app-record-check.yml']
-
 permissions: {}
-
 jobs:
-  release:
-    runs-on: macos-26
-    timeout-minutes: 35
+  assign:
+    name: Verify and assign the internal beta
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
     steps:
-      - name: Retrieve the tested private revision
+      - name: Assign the verified build through App Store Connect
         shell: bash
         env:
-          PINNED_ARCHIVE_URL: ${{ secrets.NEIGHBOURLY_TF_E4B51D40_SOURCE }}
-          PINNED_ARCHIVE_SHA256: 'b6f132543bcd01c85c7df1abf381061908e2cc7898e165563ab31b4e0d5bffcc'
-        run: |
-          umask 077
-          work=$(mktemp -d "$RUNNER_TEMP/ios-beta.XXXXXXXX")
-          if [[ -z "$PINNED_ARCHIVE_URL" ]]; then
-            echo "::error::The time-limited source link is missing."
-            exit 1
-          fi
-          if ! curl --fail --silent --proto '=https' --max-time 90 "$PINNED_ARCHIVE_URL" -o "$work/source.zip"; then
-            echo "::error::Could not retrieve the tested private revision. The source link may have expired."
-            exit 1
-          fi
-          printf '%s  %s\n' "$PINNED_ARCHIVE_SHA256" "$work/source.zip" | shasum -a 256 -c --status
-          unzip -q "$work/source.zip" -d "$work/tree"
-          roots=("$work"/tree/*)
-          [[ ${#roots[@]} -eq 1 && -f "${roots[0]}/ios/Neighbourly.xcodeproj/project.pbxproj" ]]
-          printf 'RELEASE_ROOT=%s\nRELEASE_WORK=%s\n' "${roots[0]}" "$work" >> "$GITHUB_ENV"
-          echo 'Verified source archive from the tested commit.'
-      - name: Sign and upload the beta
-        shell: bash
-        env:
-          RELEASE_UPLOAD: 'true'
-          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          NEIGHBOURLY_PROFILE_BASE64: ${{ secrets.NEIGHBOURLY_TF_E4B51D40_PROFILE }}
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          BETA_GROUP_TARGET: ${{ secrets.NEIGHBOURLY_GROUP_C05039F6 }}
         run: |
-          #!/usr/bin/env bash
-          set -euo pipefail
-          set +x
-          umask 077
+          node <<'ASSIGNMENT'
+          const { createPrivateKey, sign } = require('node:crypto');
+          const { setTimeout: delay } = require('node:timers/promises');
           
-          TEAM_ID=FFKVRZ37V7
-          BUNDLE_ID=com.neighbourly.marketplace
-          BUILD_NUMBER=4
-          UPLOAD=${RELEASE_UPLOAD:-false}
-          
-          fail() {
-            printf '%s\n' "$1" >&2
-            exit 1
+          function assert(condition, message) {
+            if (!condition) throw new Error(message);
           }
           
-          [[ $(uname -s) == Darwin ]] || fail 'Release signing requires a macOS runner.'
-          [[ $UPLOAD == true || $UPLOAD == false ]] || fail 'Invalid release upload mode.'
-          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP && -n ${RELEASE_WORK:-} && -d $RELEASE_WORK ]] ||
-            fail 'The private runner working directory is unavailable.'
-          [[ -n ${RELEASE_ROOT:-} && -d $RELEASE_ROOT/ios/Neighbourly.xcodeproj ]] ||
-            fail 'The pinned Neighbourly project is unavailable.'
-          runner_temp=$(cd "$RUNNER_TEMP" && pwd -P)
-          release_work=$(cd "$RELEASE_WORK" && pwd -P)
-          release_root=$(cd "$RELEASE_ROOT" && pwd -P)
-          [[ $release_work == "$runner_temp/"* ]] || fail 'The release working directory must be under runner temporary storage.'
+          const config = JSON.parse(process.env.BETA_GROUP_TARGET || '{}');
+          assert(/^\d+$/.test(config.appId) && /^[a-f0-9-]{36}$/.test(config.groupId), 'The beta target is missing.');
+          assert(/^\d+$/.test(config.buildNumber) && /^\d+\.\d+(\.\d+)?$/.test(config.version), 'The build version is missing.');
+          assert(process.env.ASC_API_KEY_P8_BASE64 && process.env.ASC_API_KEY_ID && process.env.ASC_API_ISSUER_ID, 'Apple API signing credentials are unavailable.');
           
-          work=$(mktemp -d "$release_work/signing.XXXXXXXX")
-          keychain="$work/release.keychain-db"
-          installed_profile=''
-          cleanup() {
-            if [[ -n $installed_profile ]]; then rm -f -- "$installed_profile" >/dev/null 2>&1 || true; fi
-            if [[ -f $keychain ]]; then security delete-keychain "$keychain" >/dev/null 2>&1 || true; fi
-            case "$work" in
-              "$release_work"/signing.*) rm -rf -- "$work" >/dev/null 2>&1 || true ;;
-            esac
-          }
-          trap cleanup EXIT
+          const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+          const now = Math.floor(Date.now() / 1000);
+          const head = encode({ alg: 'ES256', kid: process.env.ASC_API_KEY_ID, typ: 'JWT' });
+          const claims = encode({ iss: process.env.ASC_API_ISSUER_ID, iat: now, exp: now + 300, aud: 'appstoreconnect-v1' });
+          const key = createPrivateKey(Buffer.from(process.env.ASC_API_KEY_P8_BASE64, 'base64'));
+          const message = head + '.' + claims;
+          const signature = sign('sha256', Buffer.from(message), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+          const token = message + '.' + signature;
           
-          log="$work/private.log"
-          diagnostic() {
-            local detail codes
-            detail=$1
-            if grep -qiE 'no signing certificate|no certificate for team|no valid identities' "$log"; then
-              detail="$detail (no eligible signing identity)"
-            elif grep -qiE 'no profiles for|no provisioning profile|provisioning profile.*(does not|expired)' "$log"; then
-              detail="$detail (provisioning profile rejected)"
-            elif grep -qiE 'no suitable application records|no app record|no applications were found' "$log"; then
-              detail="$detail (App Store Connect app record unavailable)"
-            elif grep -qiE 'already uploaded|duplicate build|previously used' "$log"; then
-              detail="$detail (build number may already be in use)"
-            elif grep -qiE 'authentication failed|not authorized|your session has expired' "$log"; then
-              detail="$detail (Apple authorization rejected)"
-            fi
-            codes=$(LC_ALL=C grep -Eo 'ITMS-[0-9]{4,6}' "$log" | sort -u | head -n 8 || true)
-            if [[ -n $codes ]]; then printf 'Apple validation codes\n%s\n' "$codes" >&2; fi
-            fail "$detail"
+          async function appleRequest(path, operation, body) {
+            const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json' };
+            if (body) headers['Content-Type'] = 'application/json';
+            const response = await fetch('https://api.appstoreconnect.apple.com' + path, {
+              method: body ? 'POST' : 'GET', headers,
+              body: body ? JSON.stringify(body) : undefined,
+              redirect: 'error',
+              signal: AbortSignal.timeout(18000)
+            }).catch(() => { throw new Error(operation + ' could not reach Apple.'); });
+            if (!response.ok) {
+              const error = await response.json().catch(() => null);
+              const code = error?.errors?.[0]?.code;
+              const suffix = code && /^[A-Z0-9_.]+$/.test(code) ? ' (' + code + ')' : '';
+              throw new Error(operation + ' returned HTTP ' + response.status + suffix + '.');
+            }
+            return response.status === 204 ? null : response.json();
           }
           
-          step() {
-            local label=$1
-            shift
-            printf '%s\n' "$label"
-            "$@" >"$log" 2>&1 || diagnostic "$label failed"
+          async function assign() {
+            const groupPath = '/v1/betaGroups/' + config.groupId;
+            const appPath = '/v1/apps/' + config.appId;
+            const groups = await appleRequest(appPath + '/betaGroups?fields%5BbetaGroups%5D=name,isInternalGroup&limit=200', 'Reading the app’s beta groups');
+            const group = groups.data.find(item => item.id === config.groupId && item.attributes.name === config.groupName);
+            assert(group?.attributes.isInternalGroup === true, 'The designated group is not an internal group for this app.');
+          
+            let build;
+            for (let attempt = 0; attempt < 10; attempt++) {
+              const builds = await appleRequest(appPath + '/builds?fields%5Bbuilds%5D=version,processingState,expired&limit=200', 'Reading the app’s builds');
+              const candidates = builds.data.filter(item => item.attributes.version === config.buildNumber && !item.attributes.expired);
+              for (const candidate of candidates) {
+                const release = await appleRequest('/v1/builds/' + candidate.id + '/preReleaseVersion', 'Checking the build’s version');
+                if (release.data.attributes.version === config.version && release.data.attributes.platform === 'IOS') {
+                  assert(!build || build.id === candidate.id, 'Apple returned more than one matching iOS build.');
+                  build = candidate;
+                }
+              }
+              if (build?.attributes.processingState === 'VALID') break;
+              assert(!['FAILED', 'INVALID'].includes(build?.attributes.processingState), 'Apple rejected processing for this build.');
+              if (attempt === 0) console.log('Waiting for Apple to finish processing the beta.');
+              await delay(12000);
+            }
+            assert(build?.attributes.processingState === 'VALID', 'The uploaded build is still processing.');
+            console.log('The requested iOS build completed processing.');
+          
+            const groupBuildsPath = groupPath + '/builds?fields%5Bbuilds%5D=version&limit=200';
+            const containsBuild = async () =>
+              (await appleRequest(groupBuildsPath, 'Reading the group’s builds')).data.some(item => item.id === build.id);
+            if (!(await containsBuild())) {
+              await appleRequest(groupPath + '/relationships/builds', 'Assigning the build to the internal group',
+                { data: [{ type: 'builds', id: build.id }] });
+            }
+            for (let attempt = 0; attempt < 4; attempt++) {
+              if (await containsBuild()) {
+                console.log('TestFlight group assignment verified.');
+                return;
+              }
+              await delay(3000);
+            }
+            throw new Error('Apple did not return the build in the group after assignment.');
           }
           
-          printf 'Checking the release toolchain\n'
-          xcode_version=$(xcodebuild -version 2>"$log") || diagnostic 'Could not identify Xcode'
-          sdk_version=$(xcrun --sdk iphoneos --show-sdk-version 2>"$log") || diagnostic 'Could not identify the iOS SDK'
-          [[ $xcode_version =~ ^Xcode[[:space:]]+([0-9]+) ]] && (( BASH_REMATCH[1] >= 26 )) ||
-            fail 'Xcode 26 or later is required.'
-          [[ $sdk_version =~ ^[0-9]+(\.[0-9]+)*$ ]] && (( ${sdk_version%%.*} >= 26 )) ||
-            fail 'The iOS 26 SDK or later is required.'
-          
-          [[ -n ${IOS_CERTIFICATE_PASSWORD:-} ]] || fail 'The P12 password is missing.'
-          if [[ $UPLOAD == true ]]; then
-            [[ ${ASC_API_KEY_ID:-} =~ ^[A-Za-z0-9]{10}$ &&
-               ${ASC_API_ISSUER_ID:-} =~ ^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$ ]] ||
-              fail 'The App Store Connect key identifiers are missing or invalid.'
-          fi
-          
-          printf 'Preparing signing material\n'
-          if ! python3 - "$work" "$UPLOAD" >"$log" 2>&1 <<'PY'
-          import base64
-          import os
-          from pathlib import Path
-          import sys
-          
-          workspace = Path(sys.argv[1])
-          
-          def decode_secret(name, target):
-              value = os.environ.get(name, "")
-              data = base64.b64decode("".join(value.split()), validate=True)
-              if not data:
-                  raise ValueError("Required signing material was missing")
-              with target.open("xb") as output:
-                  output.write(data)
-          
-          decode_secret("IOS_CERTIFICATE_P12_BASE64", workspace / "certificate.p12")
-          decode_secret("NEIGHBOURLY_PROFILE_BASE64", workspace / "profile.mobileprovision")
-          if sys.argv[2] == "true":
-              keydir = workspace / "private_keys"
-              keydir.mkdir()
-              decode_secret("ASC_API_KEY_P8_BASE64", keydir / f"AuthKey_{os.environ['ASC_API_KEY_ID']}.p8")
-          PY
-          then
-            fail 'The signing material is missing or invalid.'
-          fi
-          unset IOS_CERTIFICATE_P12_BASE64 NEIGHBOURLY_PROFILE_BASE64 ASC_API_KEY_P8_BASE64
-          
-          printf 'Matching the distribution certificate and provisioning profile\n'
-          p12="$work/certificate.p12"
-          leaf="$work/leaf.pem"
-          profile="$work/profile.mobileprovision"
-          extract_leaf() {
-            local openssl_bin=$1
-            shift
-            "$openssl_bin" pkcs12 "$@" -in "$p12" -clcerts -nokeys \
-              -passin env:IOS_CERTIFICATE_PASSWORD -out "$leaf" >"$log" 2>&1
-          }
-          if ! extract_leaf openssl && ! extract_leaf openssl -legacy; then
-            openssl_prefix=$(brew --prefix openssl@3 2>"$log") || fail 'Could not open the supplied P12.'
-            extract_leaf "$openssl_prefix/bin/openssl" -legacy || fail 'Could not open the supplied P12.'
-          fi
-          
-          openssl x509 -in "$leaf" -outform DER -out "$work/leaf.der" >"$log" 2>&1 ||
-            fail 'The P12 does not contain a readable leaf certificate.'
-          openssl x509 -in "$leaf" -checkend 0 -noout >"$log" 2>&1 ||
-            fail 'The P12 certificate is expired.'
-          security cms -D -i "$profile" >"$work/profile.plist" 2>"$log" ||
-            fail 'Could not decode the Neighbourly provisioning profile.'
-          
-          if ! python3 - "$work" "$TEAM_ID" "$BUNDLE_ID" >"$log" 2>&1 <<'PY'
-          from datetime import datetime, timezone
-          from hashlib import sha1
-          from pathlib import Path
-          import plistlib
-          import re
-          import sys
-          
-          work = Path(sys.argv[1])
-          team, bundle = sys.argv[2:]
-          profile = plistlib.loads((work / "profile.plist").read_bytes())
-          certificate = (work / "leaf.der").read_bytes()
-          entitlements = profile["Entitlements"]
-          expiration = profile["ExpirationDate"]
-          if expiration.tzinfo is None:
-              expiration = expiration.replace(tzinfo=timezone.utc)
-          
-          checks = (
-              (profile.get("TeamIdentifier") == [team], "team"),
-              (entitlements.get("com.apple.developer.team-identifier") == team, "entitlement team"),
-              (entitlements.get("application-identifier") in {
-                  f"{prefix}.{bundle}" for prefix in profile["ApplicationIdentifierPrefix"]
-               }, "bundle identifier"),
-              ("iOS" in profile.get("Platform", []), "platform"),
-              (entitlements.get("get-task-allow") is False, "distribution entitlement"),
-              ("ProvisionedDevices" not in profile and not profile.get("ProvisionsAllDevices"), "profile type"),
-              (profile.get("DeveloperCertificates") == [certificate], "certificate"),
-              (expiration > datetime.now(timezone.utc), "expiration"),
-          )
-          for valid, label in checks:
-              if not valid:
-                  raise ValueError(f"Profile rejected for {label}")
-          
-          uuid = profile["UUID"]
-          name = profile["Name"]
-          if not re.fullmatch(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}", uuid):
-              raise ValueError("Invalid profile UUID")
-          if not isinstance(name, str) or not name.strip() or "\n" in name or "\r" in name:
-              raise ValueError("Invalid profile name")
-          
-          identity = sha1(certificate).hexdigest().upper()
-          (work / "profile-name").write_text(name, encoding="utf-8")
-          (work / "profile-id").write_text(uuid, encoding="ascii")
-          (work / "identity").write_text(identity, encoding="ascii")
-          (work / "ExportOptions.plist").write_bytes(plistlib.dumps({
-              "method": "app-store-connect",
-              "destination": "export",
-              "signingStyle": "manual",
-              "teamID": team,
-              "signingCertificate": identity,
-              "provisioningProfiles": {bundle: name},
-              "manageAppVersionAndBuildNumber": False,
-          }))
-          PY
-          then
-            fail 'The profile must be current and match Neighbourly, the Apple team, and the exact P12 certificate.'
-          fi
-          
-          profile_id=$(<"$work/profile-id")
-          profile_name=$(<"$work/profile-name")
-          identity=$(<"$work/identity")
-          profile_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
-          profile_path="$profile_dir/$profile_id.mobileprovision"
-          step 'Creating the provisioning profile directory' mkdir -p "$profile_dir"
-          [[ ! -e $profile_path && ! -L $profile_path ]] || fail 'The selected provisioning profile is already installed on this runner.'
-          step 'Installing the Neighbourly provisioning profile' cp "$profile" "$profile_path"
-          installed_profile=$profile_path
-          
-          printf 'Installing the Apple Distribution identity\n'
-          keychain_password=$(openssl rand -hex 24 2>"$log") ||
-            fail 'Could not prepare the temporary signing keychain.'
-          security create-keychain -p "$keychain_password" "$keychain" >"$log" 2>&1 ||
-            diagnostic 'Could not create the temporary signing keychain'
-          security set-keychain-settings -lut 21600 "$keychain" >"$log" 2>&1 &&
-            security unlock-keychain -p "$keychain_password" "$keychain" >"$log" 2>&1 ||
-            diagnostic 'Could not unlock the temporary signing keychain'
-          security import "$p12" -P "$IOS_CERTIFICATE_PASSWORD" -t cert -f pkcs12 -k "$keychain" \
-            -T /usr/bin/codesign -T /usr/bin/security >"$log" 2>&1 ||
-            diagnostic 'Could not install the Apple Distribution identity'
-          unset IOS_CERTIFICATE_PASSWORD
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" \
-            "$keychain" >"$log" 2>&1 || diagnostic 'Could not authorize the signing tools'
-          unset keychain_password
-          rm -f -- "$p12"
-          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db" >"$log" 2>&1 ||
-            diagnostic 'Could not activate the temporary signing keychain'
-          security find-identity -v -p codesigning "$keychain" >"$log" 2>&1 &&
-            grep -Fq "$identity" "$log" || diagnostic 'No valid matching Apple Distribution signing identity'
-          
-          archive="$work/Neighbourly.xcarchive"
-          export_dir="$work/export"
-          step 'Archiving Neighbourly with manual signing' xcodebuild archive \
-            -project "$release_root/ios/Neighbourly.xcodeproj" -scheme Neighbourly -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$archive" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY='Apple Distribution' \
-            "DEVELOPMENT_TEAM=$TEAM_ID" "PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID" \
-            "PROVISIONING_PROFILE_SPECIFIER=$profile_name" "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
-          
-          step 'Exporting the signed Neighbourly build' xcodebuild -exportArchive \
-            -archivePath "$archive" -exportPath "$export_dir" -exportOptionsPlist "$work/ExportOptions.plist"
-          ipa="$export_dir/Neighbourly.ipa"
-          [[ -s $ipa ]] || fail 'The signed Neighbourly IPA is missing.'
-          
-          if [[ $UPLOAD == true ]]; then
-            cd "$work"
-            step 'Uploading Neighbourly build 4 to App Store Connect' xcrun altool --upload-app --type ios \
-              --file "$ipa" --apiKey "$ASC_API_KEY_ID" --apiIssuer "$ASC_API_ISSUER_ID"
-            printf 'Apple accepted the upload for processing.\n'
-          else
-            printf 'Signed archive and IPA export succeeded.\n'
-          fi
-
+          assign().catch(error => {
+            console.error(error.message);
+            process.exitCode = 1;
+          });
+          ASSIGNMENT
