@@ -1,4 +1,4 @@
-name: Apple app record check
+name: Apple bundle ID setup
 on:
   push:
     branches: ['codex/ios-app-record-check']
@@ -11,19 +11,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Check for the selected app record
+      - name: Register the selected bundle ID if needed
         env:
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-          TARGET_BUNDLE_HASH: '1e715a60a41143aa9a6fb49a1cd3fd37e162c7f952c8feec0c5e1626afd10024'
-          TARGET_NAME_HASH: '58a80489b2054a46bf0b04b9fd4223851974d047528f45d567e0192dcc773347'
-          TARGET_ALT_NAME_HASH: '05c4bd1186a5716dfb908320aefcfa43209cbdc8033479095229b63ee2eb9674'
         run: |
           node <<'NODE'
-          const { createHash, sign } = require('node:crypto');
+          const { sign } = require('node:crypto');
           const env = process.env;
-          const digest = value => createHash('sha256').update(value.toLowerCase().trim()).digest('hex');
           const b64 = json => Buffer.from(JSON.stringify(json)).toString('base64url');
           async function run() {
             if (!(env.ASC_API_KEY_P8_BASE64 && env.ASC_API_KEY_ID && env.ASC_API_ISSUER_ID)) {
@@ -36,26 +32,27 @@ jobs:
             const signature = sign('sha256', Buffer.from(unsigned), { key, dsaEncoding: 'ieee-p1363' });
             key.fill(0);
             const token = unsigned + '.' + signature.toString('base64url');
-            let page = 'https://api.appstoreconnect.apple.com/v1/apps?limit=200';
-            const names = new Set([env.TARGET_NAME_HASH, env.TARGET_ALT_NAME_HASH]);
-            let nameMatch = false;
-            while (page) {
-              if (new URL(page).origin !== 'https://api.appstoreconnect.apple.com') throw new Error('Unexpected Apple API redirect.');
-              const response = await fetch(page, { headers: { Authorization: 'Bearer ' + token }, redirect: 'error' });
-              if (!response.ok) throw new Error('App Store Connect returned HTTP ' + response.status + '.');
-              const body = await response.json();
-              for (const app of body.data) {
-                if (digest(app.attributes.bundleId) === env.TARGET_BUNDLE_HASH) {
-                  console.log('The selected bundle ID has an App Store Connect app record.');
-                  return;
-                }
-                nameMatch ||= names.has(digest(app.attributes.name));
-              }
-              page = body.links?.next;
+            const attributes = { identifier: 'com.neighbourly.marketplace', name: 'Neighbourly', platform: 'IOS' };
+            const endpoint = 'https://api.appstoreconnect.apple.com/v1/bundleIds';
+            const headers = { Authorization: 'Bearer ' + token };
+            const parameters = new URLSearchParams({ 'filter[identifier]': attributes.identifier });
+            const existing = await fetch(endpoint + '?' + parameters, { headers });
+            if (!existing.ok) throw new Error('Apple bundle ID lookup returned HTTP ' + existing.status + '.');
+            if ((await existing.json()).data.length > 0) {
+              console.log('The selected iOS bundle ID is already registered on this team.');
+              return;
             }
-            console.log(nameMatch
-              ? 'A matching app name exists under a different bundle identifier.'
-              : 'No accessible App Store Connect record matches the selected app name or bundle ID.');
+            const created = await fetch(endpoint, {
+              method: 'POST',
+              headers: { ...headers, 'content-type': 'application/json' },
+              body: JSON.stringify({ data: { type: 'bundleIds', attributes } })
+            });
+            if (!created.ok) {
+              const body = await created.json();
+              const code = body.errors?.[0]?.code;
+              throw new Error('Apple bundle ID registration returned HTTP ' + created.status + ' (' + (code ?? 'unknown') + ').');
+            }
+            console.log('The selected iOS bundle ID was registered successfully.');
           }
           run().catch(error => { console.error(error.message); process.exitCode = 1; });
           NODE
