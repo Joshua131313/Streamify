@@ -14,7 +14,7 @@ jobs:
       - name: Retrieve the tested private revision
         shell: bash
         env:
-          PINNED_ARCHIVE_URL: ${{ secrets.NEIGHBOURLY_TF_0E5B4332_SOURCE }}
+          PINNED_ARCHIVE_URL: ${{ secrets.NEIGHBOURLY_TF_DF921647_SOURCE }}
           PINNED_ARCHIVE_SHA256: 'd8d46d3ff6d76b4f79e0f3696ec6174eba933d60e2f4b07f49ed5f64fcf14af0'
         run: |
           umask 077
@@ -33,13 +33,13 @@ jobs:
           [[ ${#roots[@]} -eq 1 && -f "${roots[0]}/ios/Neighbourly.xcodeproj/project.pbxproj" ]]
           printf 'RELEASE_ROOT=%s\nRELEASE_WORK=%s\n' "${roots[0]}" "$work" >> "$GITHUB_ENV"
           echo 'Verified source archive from the tested commit.'
-      - name: Sign and export the beta
+      - name: Sign and upload the beta
         shell: bash
         env:
-          RELEASE_UPLOAD: 'false'
+          RELEASE_UPLOAD: 'true'
           IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          NEIGHBOURLY_PROFILE_BASE64: ${{ secrets.NEIGHBOURLY_TF_0E5B4332_PROFILE }}
+          NEIGHBOURLY_PROFILE_BASE64: ${{ secrets.NEIGHBOURLY_TF_DF921647_PROFILE }}
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
