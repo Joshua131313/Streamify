@@ -8,13 +8,15 @@ permissions: {}
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 35
     steps:
       - name: Retrieve the tested private revision
         shell: bash
         env:
-          PINNED_ARCHIVE_URL: ${{ secrets.NEIGHBOURLY_TF_9466ADE9_SOURCE }}
+          PINNED_ARCHIVE_URL: ${{ secrets.NEIGHBOURLY_TF_651BFE3C_SOURCE }}
           PINNED_ARCHIVE_SHA256: 'a3d53a73de21331dc0907d71e1684689cff7d2f8ec0d31501b5a537a21bc59be'
         run: |
           umask 077
@@ -39,7 +41,7 @@ jobs:
           RELEASE_UPLOAD: 'true'
           IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          NEIGHBOURLY_PROFILE_BASE64: ${{ secrets.NEIGHBOURLY_TF_9466ADE9_PROFILE }}
+          NEIGHBOURLY_PROFILE_BASE64: ${{ secrets.NEIGHBOURLY_TF_651BFE3C_PROFILE }}
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
