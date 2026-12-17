@@ -2,6 +2,24 @@ import XCTest
 @testable import Streamify
 
 final class PlaybackCheckpointTests: XCTestCase {
+    func testProviderHandoffIncludesPausedSeekBeforeNextWrite() throws {
+        let handoff = PlaybackHandoff()
+        let first = PlaybackIdentity(mediaKey: "tv:42", season: 1, episode: 1)
+        let second = PlaybackIdentity(mediaKey: "tv:42", season: 1, episode: 2)
+        let initial = try XCTUnwrap(PlaybackSample(position: 0, duration: 1_800))
+        handoff.observe(initial, for: first)
+        XCTAssertNil(handoff.take(for: first), "Loading must not erase a saved resume point.")
+        let paused = try XCTUnwrap(PlaybackSample(position: 160, duration: 1_800))
+        let seek = try XCTUnwrap(PlaybackSample(position: 751, duration: 1_800))
+        handoff.observe(paused, for: first)
+        handoff.observe(seek, for: first)
+        XCTAssertEqual(handoff.take(for: first), seek)
+        XCTAssertNil(handoff.take(for: first))
+        handoff.observe(seek, for: first)
+        XCTAssertNil(handoff.take(for: second))
+        XCTAssertNil(handoff.take(for: first))
+    }
+
     func testRejectsLoadingInvalidAndAdLengthSamples() {
         var checkpoint = PlaybackCheckpoint()
         XCTAssertNil(checkpoint.sample(position: 0, duration: 1_800, now: 0))

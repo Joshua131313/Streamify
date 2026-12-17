@@ -27,6 +27,7 @@ struct MediaPlayerView: View {
     @State private var direct = false
     @State private var reload = 0
     @State private var loaded: LoadedSource?
+    @State private var handoff = PlaybackHandoff()
     @State private var error: String?
     @State private var details: MediaDetails?
     @State private var showEpisodes = false
@@ -166,7 +167,10 @@ struct MediaPlayerView: View {
                     } else {
                         ProviderPlaybackSurface(url: current.url, playbackTitle: media.title, reload: reload,
                             direct: direct, referer: current.referer,
-                            resumeSeconds: resume, onProgress: progress, autoplay: true, onPlaybackState: { playing in
+                            resumeSeconds: resume, onProgress: progress, onPlayhead: { sample in
+                                guard session == loadID else { return }
+                                handoff.observe(sample, for: identity)
+                            }, autoplay: true, onPlaybackState: { playing in
                                 guard session == loadID, playbackPlaying != playing else { return }
                                 playbackPlaying = playing
                                 if playing { scheduleChromeHide() } else { revealChrome() }
@@ -432,8 +436,10 @@ struct MediaPlayerView: View {
             try Task.checkCancellation()
             guard request == loadID else { return }
             loaded = source
-            // Opening a provider is history, not proof that the provider's video played.
-            library.record(media, season: requestedSeason, episode: requestedEpisode)
+            let identity = PlaybackIdentity(mediaKey: media.key, season: requestedSeason, episode: requestedEpisode)
+            let sample = handoff.take(for: identity)
+            library.record(media, season: requestedSeason, episode: requestedEpisode,
+                           positionSeconds: sample?.position, durationSeconds: sample?.duration)
         } catch is CancellationError { return }
         catch { if !Task.isCancelled && request == loadID { self.error = error.localizedDescription } }
     }

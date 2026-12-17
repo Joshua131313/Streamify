@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generate isolated native research host
         run: |
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --spec ios/native-hls-diagnostics.yml
       - name: Check native playback or complete offline packages
         env:
@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generate isolated project with the actual download implementation
         run: |
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --spec ios/codec-diagnostics.yml
       - name: Decode and play actual codec samples on iPhone simulator
         run: |
@@ -108,7 +108,7 @@ jobs:
       - name: Generate Xcode project
         run: |
           swift --version
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodebuild -version
           xcodegen generate --spec ios/project.yml
       - name: Choose the review simulator

@@ -23,7 +23,8 @@ struct StreamifyVideoPlayer: View {
     @State private var segments: StreamifyPlayerAPI.Segments?
     @State private var remoteTrack: StreamifyPlayerAPI.Subtitle?
     @State private var remoteCues: [OfflineSubtitleCue] = []
-    @State private var fetchingTrack = false
+    @State private var pendingTrack: StreamifyPlayerAPI.Subtitle?
+    @State private var automaticTrack = false
     @EnvironmentObject private var downloads: DownloadStore
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
@@ -343,21 +344,25 @@ struct StreamifyVideoPlayer: View {
                       !Task.isCancelled else { return }
                 segments = try? await StreamifyPlayerAPI.segments(imdbID: imdb, season: online.season, episode: online.episode)
             }
-            .task(id: remoteTrack) {
-                remoteCues = []
-                guard let track = remoteTrack else { fetchingTrack = false; return }
-                fetchingTrack = true
+            .task(id: pendingTrack) {
+                guard let track = pendingTrack else { return }
                 do {
                     let cues = try await StreamifyPlayerAPI.subtitleCues(track)
-                    guard !Task.isCancelled, remoteTrack == track else { return }
+                    guard !Task.isCancelled, pendingTrack == track else { return }
+                    // Leave embedded, imported or previous remote captions playing
+                    // until their replacement has been fetched and parsed.
+                    if let group = model.subtitleGroup { model.select(option: nil, group: group) }
+                    importedEnabled = false
                     remoteCues = cues
+                    remoteTrack = track
                 } catch {
-                    guard !Task.isCancelled, remoteTrack == track else { return }
-                    remoteTrack = nil
-                    panel = nil
-                    subtitleError = "This subtitle track could not be loaded."
+                    guard !Task.isCancelled, pendingTrack == track else { return }
+                    if !automaticTrack {
+                        panel = nil
+                        subtitleError = "This subtitle track could not be loaded."
+                    }
                 }
-                fetchingTrack = false
+                pendingTrack = nil
             }
             .onChange(of: model.isPlaying && (rendered || model.isExternalPlaybackActive)) { _, verified in
                 guard let online, verified, !started else { return }
@@ -392,8 +397,10 @@ struct StreamifyVideoPlayer: View {
             else if controlsVisible { scheduleHide() }
         }
         .onChange(of: model.isReady) { _, ready in
-            if ready, let track = online?.source.subtitles.first(where: { $0.isForced || $0.isDefault }) {
-                selectRemoteTrack(track)
+            if ready, !importedEnabled, remoteTrack == nil, pendingTrack == nil,
+               let track = online?.source.initialSubtitle() {
+                pendingTrack = track
+                automaticTrack = true
             }
             if ready, importedEnabled, let group = model.subtitleGroup { model.select(option: nil, group: group) }
         }
@@ -421,9 +428,8 @@ struct StreamifyVideoPlayer: View {
     }
 
     private func selectRemoteTrack(_ track: StreamifyPlayerAPI.Subtitle) {
-        importedEnabled = false
-        if let group = model.subtitleGroup { model.select(option: nil, group: group) }
-        remoteTrack = track
+        automaticTrack = false
+        pendingTrack = track == remoteTrack ? nil : track
     }
 
     private func applyBackgroundPlaybackPolicy() {
@@ -755,7 +761,7 @@ struct StreamifyVideoPlayer: View {
                         Button { selectRemoteTrack(track) } label: {
                             HStack {
                                 trackLabel(track.label, selected: remoteTrack == track)
-                                if fetchingTrack && remoteTrack == track { ProgressView() }
+                                if pendingTrack == track { ProgressView() }
                             }
                         }
                     }
@@ -801,13 +807,17 @@ struct StreamifyVideoPlayer: View {
         guard !importedCues.isEmpty else { return }
         if let group = model.subtitleGroup { model.select(option: nil, group: group) }
         importedEnabled = true
+        pendingTrack = nil
         remoteTrack = nil
+        remoteCues = []
         guard let current else { return }
         UserDefaults.standard.set(true, forKey: "streamify.ios.offlineSubtitles.\(current.id.uuidString)")
     }
     private func disableImportedSubtitles() {
         importedEnabled = false
+        pendingTrack = nil
         remoteTrack = nil
+        remoteCues = []
         guard let current else { return }
         UserDefaults.standard.set(false, forKey: "streamify.ios.offlineSubtitles.\(current.id.uuidString)")
     }

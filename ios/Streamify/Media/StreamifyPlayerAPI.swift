@@ -25,6 +25,17 @@ enum StreamifyPlayerAPI {
             self.provider = provider
             self.subtitles = subtitles
         }
+
+        func initialSubtitle(preferredLanguages: [String] = Locale.preferredLanguages) -> Subtitle? {
+            if let explicit = subtitles.first(where: { $0.isDefault }) { return explicit }
+            for preferred in preferredLanguages {
+                let code = preferred.lowercased().split(separator: "-").first
+                if let match = subtitles.first(where: { $0.isForced && $0.language.split(separator: "-").first == code }) {
+                    return match
+                }
+            }
+            return nil
+        }
     }
 
     struct Subtitle: Identifiable, Hashable, Sendable {

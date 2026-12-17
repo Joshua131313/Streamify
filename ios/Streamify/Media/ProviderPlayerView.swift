@@ -371,6 +371,7 @@ struct ProviderPlaybackSurface: View {
     var referer: URL? = nil
     var resumeSeconds: Double = 0
     var onProgress: ((Double, Double) -> Void)? = nil
+    var onPlayhead: ((PlaybackSample) -> Void)? = nil
     /// App-owned sports playback stays mounted for native/WebKit PiP. Other
     /// presentations retain their existing background-pause behavior.
     var preservePlaybackOnBackground = false
@@ -414,7 +415,8 @@ struct ProviderPlaybackSurface: View {
                 if let error = nativePlayback.error { failureMessage(error, canTryWeb: true) }
             } else {
                 PlayerWebView(url: url, reload: reload, direct: route == .webDirect, referer: referer,
-                    resumeSeconds: resumeSeconds, onProgress: onProgress, onPlaybackState: onPlaybackState, systemPiP: systemPiP,
+                    resumeSeconds: resumeSeconds, onProgress: onProgress, onPlayhead: onPlayhead,
+                    onPlaybackState: onPlaybackState, systemPiP: systemPiP,
                     autoplay: autoplay || preferProviderControlsFullscreen,
                     preferProviderControlsFullscreen: preferProviderControlsFullscreen, loading: $loading, error: $error)
                 if loading {
@@ -507,6 +509,7 @@ private struct PlayerWebView: UIViewRepresentable {
     let referer: URL?
     let resumeSeconds: Double
     let onProgress: ((Double, Double) -> Void)?
+    let onPlayhead: ((PlaybackSample) -> Void)?
     let onPlaybackState: ((Bool) -> Void)?
     let systemPiP: SportsSystemPiP?
     let autoplay: Bool
@@ -663,7 +666,8 @@ private struct PlayerWebView: UIViewRepresentable {
                   message.frameInfo.securityOrigin.`protocol` == "https",
                   let body = message.body as? [String: Any], body["token"] as? String == token,
                   let position = body["position"] as? NSNumber, let duration = body["duration"] as? NSNumber,
-                  PlaybackSample(position: position.doubleValue, duration: duration.doubleValue) != nil else { return }
+                  let playhead = PlaybackSample(position: position.doubleValue, duration: duration.doubleValue) else { return }
+            parent.onPlayhead?(playhead)
             if let playing = body["playing"] as? Bool { parent.onPlaybackState?(playing) }
             let now = ProcessInfo.processInfo.systemUptime
             guard now - lastMessageAt >= 0.25 else { return }

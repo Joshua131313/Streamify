@@ -28,6 +28,23 @@ struct PlaybackSample: Equatable {
     }
 }
 
+/// A paused seek can arrive between two persisted checkpoints. Hold the latest
+/// valid playhead for one source change without publishing every WebKit event.
+final class PlaybackHandoff {
+    private var latest: (identity: PlaybackIdentity, sample: PlaybackSample)?
+
+    func observe(_ sample: PlaybackSample, for identity: PlaybackIdentity) {
+        guard sample.position >= 5 || latest?.identity == identity else { return }
+        latest = (identity, sample)
+    }
+
+    func take(for identity: PlaybackIdentity) -> PlaybackSample? {
+        defer { latest = nil }
+        guard latest?.identity == identity else { return nil }
+        return latest?.sample
+    }
+}
+
 /// Local writes are bounded even when a provider repeatedly sends forced samples.
 struct PlaybackCheckpoint {
     private var latest: PlaybackSample?
@@ -82,8 +99,7 @@ enum PlaybackProgressScript {
             if(bound.has(v))return;bound.add(v);
             ['loadedmetadata','canplay'].forEach(function(e){v.addEventListener(e,function(){restore(v);});});
             v.addEventListener('timeupdate',function(){restore(v);if(!v.paused)emit(v,false);});
-            ['play','playing','waiting','stalled'].forEach(function(e){v.addEventListener(e,function(){emit(v,true);});});
-            ['pause','ended','seeked'].forEach(function(e){v.addEventListener(e,function(){emit(v,e!=='seeked');});});
+            ['play','playing','waiting','stalled','pause','ended','seeked'].forEach(function(e){v.addEventListener(e,function(){emit(v,true);});});
             restore(v);
           });}
           window.__streamifyFlushProgress=function(){document.querySelectorAll('video').forEach(function(v){emit(v,true);});};

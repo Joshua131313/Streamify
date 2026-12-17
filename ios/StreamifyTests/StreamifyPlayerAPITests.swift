@@ -6,6 +6,16 @@ final class StreamifyPlayerAPITests: XCTestCase {
     private let movie = MediaItem(id: 42, kind: .movie, title: "Film")
     private let series = MediaItem(id: 84, kind: .tv, title: "Series")
 
+    func testInitialCaptionsPreferDefaultDialogueOverUnrelatedForcedTrack() throws {
+        let signs = ["url": "/api/player/media?token=a.sig", "label": "Signs", "language": "de", "forced": true] as [String: Any]
+        let dialogue = ["url": "/api/player/media?token=b.sig", "label": "English", "language": "en", "default": true] as [String: Any]
+        let both = try source(["subtitles": [signs, dialogue]])
+        XCTAssertEqual(both.initialSubtitle(preferredLanguages: ["de-DE"])?.label, "English")
+        let forced = try source(["subtitles": [signs]])
+        XCTAssertNil(forced.initialSubtitle(preferredLanguages: ["fr-CA"]))
+        XCTAssertEqual(forced.initialSubtitle(preferredLanguages: ["de-AT"])?.label, "Signs")
+    }
+
     func testProviderOrderAndExactCatalogIdentity() throws {
         XCTAssertEqual(API.candidates(for: "framex"), ["framex", "streamex"])
         XCTAssertEqual(API.candidates(for: "streamex"), ["streamex"])
