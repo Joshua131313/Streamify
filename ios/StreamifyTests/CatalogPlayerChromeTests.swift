@@ -3,6 +3,26 @@ import UIKit
 @testable import Streamify
 
 final class CatalogPlayerChromeTests: XCTestCase {
+    @MainActor
+    func testProfileChoicesRespectTheDefaultAndAreDiscardedWithTheProfile() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credential = CatalogCredentialSync(packagedDefault: "", syncEnabled: false)
+        let first = SettingsStore(defaults: defaults, profileKey: "one", catalogCredential: credential)
+        let second = SettingsStore(defaults: defaults, profileKey: "two", catalogCredential: credential)
+        first.setCatalogPlaybackPreference("streamex", for: "provider")
+        first.setCatalogPlaybackPreference("streamex", for: "lastNative")
+        first.setCatalogPlaybackPreference("streamify", for: "mode")
+        XCTAssertNil(second.catalogPlaybackPreference("provider"))
+        first.serverID = "framex"
+        XCTAssertEqual(first.catalogPlaybackPreference("provider"), "framex")
+        first.discardProfilePreferences()
+        for key in ["provider", "mode", "lastNative"] {
+            XCTAssertNil(first.catalogPlaybackPreference(key))
+        }
+    }
+
     func testAutoAdvanceNeedsFiveActiveSecondsAndFiresOnce() {
         var clock = EpisodeCountdown()
         XCTAssertFalse(clock.tick(2.5, active: true))

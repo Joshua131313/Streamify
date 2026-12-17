@@ -283,7 +283,10 @@ struct StreamifyVideoPlayer: View {
         .background(.black).preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(.hidden)
         .task(id: current?.id) {
             if let online {
-                model.onProgress = online.onProgress
+                model.onProgress = { position, duration in
+                    guard started else { return }
+                    online.onProgress(position, duration)
+                }
                 await model.loadOnline(online.source, title: online.title, resume: online.resume,
                                        autoplay: scenePhase != .background)
                 guard !Task.isCancelled else { return }
@@ -412,7 +415,7 @@ struct StreamifyVideoPlayer: View {
     }
 
     private func saveCheckpoint(_ playback: CatalogPlayback) {
-        guard model.isReady,
+        guard started, model.isReady,
               let sample = PlaybackSample(position: model.position, duration: model.duration), sample.position >= 5 else { return }
         playback.onProgress(sample.position, sample.duration)
     }

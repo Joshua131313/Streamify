@@ -187,7 +187,15 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var catalogKey: String = ""
     var tmdbToken: String { catalogKey.isEmpty ? catalogCredential.packagedDefault : catalogKey }
     @Published var apiBase: String = "" { didSet { defaults.set(apiBase, forKey: "streamify.ios.apiBase") } }
-    @Published var serverID: String = "vidy" { didSet { persistPreferences() } }
+    @Published var serverID: String = "vidy" {
+        didSet {
+            // A user changing the default source explicitly overrides the last in-player selection.
+            if serverID != oldValue && !applyingPreferences {
+                setCatalogPlaybackPreference(serverID, for: "provider")
+            }
+            persistPreferences()
+        }
+    }
     @Published var appearance: String = "Dark" { didSet { persistPreferences() } }
     @Published var liveTeamAlerts = false { didSet { persistPreferences() } }
     @Published private(set) var credentialError: String?
@@ -208,12 +216,11 @@ final class SettingsStore: ObservableObject {
         }
     }
     private var sportsServerKey: String { (profileKey ?? "streamify.ios.preferences") + ".sportsServer.v1" }
-    func catalogPlaybackPreference(_ name: String) -> String? {
-        defaults.string(forKey: (profileKey ?? "streamify.ios.preferences") + ".catalogPlayback." + name)
-    }
+    private var catalogPrefix: String { (profileKey ?? "streamify.ios.preferences") + ".catalogPlayback." }
+    func catalogPlaybackPreference(_ name: String) -> String? { defaults.string(forKey: catalogPrefix + name) }
     func setCatalogPlaybackPreference(_ value: String, for name: String) {
         guard storageEnabled else { return }
-        defaults.set(value, forKey: (profileKey ?? "streamify.ios.preferences") + ".catalogPlayback." + name)
+        defaults.set(value, forKey: catalogPrefix + name)
     }
     private struct Preferences: Codable { let appearance: String; let serverID: String; var liveTeamAlerts: Bool? = nil }
 
@@ -261,6 +268,7 @@ final class SettingsStore: ObservableObject {
     func discardProfilePreferences() {
         storageEnabled = false
         defaults.removeObject(forKey: sportsServerKey)
+        for key in ["provider", "mode", "lastNative"] { defaults.removeObject(forKey: catalogPrefix + key) }
         if let profileKey { defaults.removeObject(forKey: profileKey) }
     }
     private func persistPreferences() {

@@ -14,6 +14,7 @@ struct MediaPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @StateObject private var interactionScope = CatalogPlayerInteractionScope()
@@ -156,7 +157,7 @@ struct MediaPlayerView: View {
                         .id(session)
                     } else {
                         ProviderPlaybackSurface(url: current.url, playbackTitle: media.title, reload: reload,
-                            direct: media.kind == .anime && direct, referer: current.referer,
+                            direct: direct, referer: current.referer,
                             resumeSeconds: resume, onProgress: progress, autoplay: true, onPlaybackState: { playing in
                                 guard session == loadID, playbackPlaying != playing else { return }
                                 playbackPlaying = playing
@@ -175,6 +176,8 @@ struct MediaPlayerView: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
+    private var compactFooter: Bool { verticalSize == .compact || error != nil }
 
     private var chromeFooter: some View {
             VStack(spacing: 12) {
@@ -206,6 +209,7 @@ struct MediaPlayerView: View {
                             Image(systemName: "chevron.down").font(.caption2)
                         }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 44).streamifyControlSurface()
                     }.buttonStyle(HapticPlainButtonStyle())
+                        .accessibilityIdentifier("catalog-provider")
                     Button { reload += 1 } label: { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).streamifyControlSurface() }.accessibilityLabel("Reload player")
                     if media.kind == .anime {
                         Button { direct.toggle() } label: { Image(systemName: direct ? "rectangle.inset.filled" : "rectangle.on.rectangle").frame(width: 44, height: 44).streamifyControlSurface() }
@@ -218,6 +222,12 @@ struct MediaPlayerView: View {
                                     else { Text(choice.title) }
                                 }
                             }
+                            if displayedMode == .original {
+                                Divider()
+                                Button(direct ? "Use embedded provider" : "Open provider directly") {
+                                    direct.toggle()
+                                }
+                            }
                         } label: {
                             Label(displayedMode.title, systemImage: "play.rectangle")
                                 .lineLimit(1).padding(.horizontal, 12).frame(minHeight: 44).streamifyControlSurface()
@@ -226,28 +236,45 @@ struct MediaPlayerView: View {
                     if let current, current.nativeProvider == nil {
                         Button { openURL(current.url) } label: { Image(systemName: "safari").frame(width: 44, height: 44).streamifyControlSurface() }.accessibilityLabel("Open source in Safari")
                     }
-                }
-                MediaDownloadButton(media: media, season: season, episode: episode)
-                if media.kind != .movie {
-                    HStack(spacing: 12) {
-                        Button { showEpisodes = true } label: {
-                            Label("Episodes", systemImage: "list.bullet").frame(maxWidth: .infinity).frame(minHeight: 44)
-                        }.buttonStyle(SecondaryButtonStyle())
-                        if let next {
-                            Button { season = next.season; episode = next.episode } label: {
-                                Label("Next episode", systemImage: "forward.end.fill").frame(maxWidth: .infinity).frame(minHeight: 44)
-                            }.buttonStyle(PrimaryButtonStyle())
+                    if compactFooter && error == nil {
+                        MediaDownloadButton(media: media, season: season, episode: episode, compact: true)
+                        if media.kind != .movie {
+                            Button { showEpisodes = true } label: {
+                                Image(systemName: "rectangle.stack").frame(width: 44, height: 44).streamifyControlSurface()
+                            }.accessibilityLabel("Episodes")
+                            if let next {
+                                Button { season = next.season; episode = next.episode } label: {
+                                    Image(systemName: "forward.end.fill").frame(width: 44, height: 44).streamifyControlSurface()
+                                }.accessibilityLabel("Next episode")
+                            }
                         }
                     }
                 }
-                if media.kind == .anime {
-                    Text("\(direct ? "Direct" : "Embed") mode · Source availability varies. AirPlay depends on the source.")
-                        .font(.caption2).foregroundStyle(.white.opacity(0.5)).frame(maxWidth: .infinity, alignment: .leading)
-                } else if mode == .streamify, let current, current.nativeProvider == nil {
-                    Text("Using the original player for \(sourceLabel)")
-                        .font(.caption).foregroundStyle(.white.opacity(0.7)).frame(maxWidth: .infinity, alignment: .leading)
-                }
+                if !compactFooter { extendedFooter }
             }.font(.subheadline.weight(.medium)).padding(.horizontal, 16).padding(.bottom, 12)
+    }
+
+    @ViewBuilder private var extendedFooter: some View {
+        MediaDownloadButton(media: media, season: season, episode: episode)
+        if media.kind != .movie {
+            HStack(spacing: 12) {
+                Button { showEpisodes = true } label: {
+                    Label("Episodes", systemImage: "list.bullet").frame(maxWidth: .infinity).frame(minHeight: 44)
+                }.buttonStyle(SecondaryButtonStyle())
+                if let next {
+                    Button { season = next.season; episode = next.episode } label: {
+                        Label("Next episode", systemImage: "forward.end.fill").frame(maxWidth: .infinity).frame(minHeight: 44)
+                    }.buttonStyle(PrimaryButtonStyle())
+                }
+            }
+        }
+        if media.kind == .anime {
+            Text("\(direct ? "Direct" : "Embed") mode · Source availability varies. AirPlay depends on the source.")
+                .font(.caption2).foregroundStyle(.white.opacity(0.5)).frame(maxWidth: .infinity, alignment: .leading)
+        } else if mode == .streamify, let current, current.nativeProvider == nil {
+            Text("Using the original player for \(sourceLabel)")
+                .font(.caption).foregroundStyle(.white.opacity(0.7)).frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     var body: some View {
@@ -261,7 +288,7 @@ struct MediaPlayerView: View {
                     chromeFooter.padding(.top, 18)
                         .background(LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom))
                         // Leave the provider/AVKit's transport strip reachable.
-                        .padding(.bottom, 72)
+                        .padding(.bottom, compactFooter ? (error == nil ? 42 : 0) : 72)
                 }
                 .transition(.opacity)
                 .accessibilityIdentifier("catalog-player-chrome")

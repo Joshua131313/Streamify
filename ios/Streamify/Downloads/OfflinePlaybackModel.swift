@@ -106,6 +106,8 @@ final class OfflinePlaybackModel: ObservableObject {
                 asset = validated.asset; loadedDuration = validated.duration; preferredAudio = nil
                 validatedAudioGroup = nil
             }
+            try Task.checkCancellation()
+            guard generation == request else { return }
             let saved = defaults.dictionary(forKey: storageKey(item.id))
             resumePoint = (saved?["position"] as? NSNumber)?.doubleValue ?? 0
             try await install(asset: asset, duration: loadedDuration, preferredAudio: preferredAudio,

@@ -233,7 +233,7 @@ final class MediaWatchFlowTests: XCTestCase {
         let streamEx = app.buttons["catalog-source-streamex"]
         XCTAssertTrue(streamEx.waitForExistence(timeout: 5))
         streamEx.tap()
-        XCTAssertTrue(wait { sources.value as? String == "StreamEx" && play.label == "Pause" })
+        XCTAssertTrue(wait { sources.exists && play.exists && sources.value as? String == "StreamEx" && play.label == "Pause" })
         XCTAssertGreaterThanOrEqual(elapsed(), position + 9)
         capture("Native second source resumes the exact episode")
         app.buttons["catalog-next"].tap()
