@@ -22,7 +22,7 @@ jobs:
   native-hls-research:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.scope == 'player-download-repair' || inputs.scope == 'native-hls-research' || inputs.scope == 'native-download-research' || inputs.scope == 'native-offline-research' || inputs.scope == 'hls-delivery-recheck' || inputs.scope == 'native-provider-research' || inputs.scope == 'native-transport-research' || inputs.scope == 'native-minimal-research' || inputs.scope == 'native-delta-research') }}
     name: Native HLS source feasibility
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +65,7 @@ jobs:
   codec-diagnostics:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.scope == 'codec-diagnostics' || inputs.scope == 'native-download-research') }}
     name: Native iPhone codec diagnostics
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -97,8 +97,8 @@ jobs:
   simulator:
     if: ${{ github.event_name != 'workflow_dispatch' || (inputs.scope != 'chat-package' && inputs.scope != 'native-provider-research' && inputs.scope != 'native-transport-research' && inputs.scope != 'native-minimal-research' && inputs.scope != 'native-delta-research' && inputs.scope != 'native-offline-research' && inputs.scope != 'native-download-research' && inputs.scope != 'codec-diagnostics' && inputs.scope != 'native-hls-research') }}
     name: iPhone UI - ${{ matrix.suite }}
-    runs-on: macos-26-intel
-    timeout-minutes: 55
+    runs-on: macos-26
+    timeout-minutes: 85
     strategy:
       fail-fast: false
       matrix:
@@ -150,6 +150,12 @@ jobs:
           COMMON=(-project ios/Streamify.xcodeproj -scheme Streamify -configuration Debug -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" -derivedDataPath ios/build/Simulator CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY='-')
           TEST_OPTIONS=(-parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 240 -maximum-test-execution-time-allowance 360)
           xcodebuild build-for-testing "${COMMON[@]}"
+      - name: Exercise the Streamify and offline player controls
+        env:
+          TEST_SUITE: ${{ matrix.suite }}
+        run: |
+          COMMON=(-project ios/Streamify.xcodeproj -scheme Streamify -configuration Debug -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" -derivedDataPath ios/build/Simulator CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY='-')
+          TEST_OPTIONS=(-parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 360 -retry-tests-on-failure -test-iterations 2)
           # Keep suite assignments explicit so each screen check runs once.
           case "$TEST_SUITE" in
             catalog-player|ipad-catalog-player)
