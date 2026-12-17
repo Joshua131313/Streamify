@@ -237,8 +237,13 @@ struct MediaPlayerView: View {
                                 }
                             }
                         } label: {
-                            Label(displayedMode.title, systemImage: "play.rectangle")
-                                .lineLimit(1).padding(.horizontal, 12).frame(minHeight: 44).streamifyControlSurface()
+                            ViewThatFits(in: .horizontal) {
+                                Label(displayedMode.title, systemImage: "play.rectangle").fixedSize()
+                                Label(displayedMode == .original ? "Original" : "Streamify", systemImage: "play.rectangle").fixedSize()
+                                Image(systemName: "play.rectangle")
+                            }
+                            .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                            .streamifyControlSurface().accessibilityLabel(displayedMode.title)
                         }.buttonStyle(HapticPlainButtonStyle()).accessibilityIdentifier("catalog-player-mode")
                     }
                     if let current, current.nativeProvider == nil {

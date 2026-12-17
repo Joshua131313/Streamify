@@ -273,7 +273,7 @@ final class OfflinePlayerFlowTests: XCTestCase {
         return first.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
     }
     private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 }
