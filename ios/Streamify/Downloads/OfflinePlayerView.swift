@@ -601,7 +601,7 @@ struct StreamifyVideoPlayer: View {
     @ViewBuilder private func streamingActions(_ playback: CatalogPlayback) -> some View {
         Button { open(.speed) } label: {
             Label { Text("Speed") } icon: {
-                Text("\(model.rate.formatted(.number.precision(.fractionLength(0...2))))×").monospacedDigit()
+                Text(Self.speedName(model.rate)).monospacedDigit()
             }.frame(minWidth: 44, minHeight: 44)
         }.accessibilityIdentifier("offline-speed")
         Button { open(.tracks) } label: {
@@ -636,7 +636,7 @@ struct StreamifyVideoPlayer: View {
     }
 
     @ViewBuilder private var offlineActions: some View {
-        Button { open(.speed) } label: { Text("Speed (\(model.rate.formatted(.number.precision(.fractionLength(0...2))))×)").font(.subheadline).frame(minHeight: 44) }
+        Button { open(.speed) } label: { Text("Speed (\(Self.speedName(model.rate)))").font(.subheadline).frame(minHeight: 44) }
             .accessibilityIdentifier("offline-speed")
         Button { open(.tracks) } label: { Label("Audio & Subtitles", systemImage: "captions.bubble").font(.subheadline).frame(minHeight: 44) }
             .accessibilityIdentifier("offline-audio-subtitles")
@@ -672,98 +672,116 @@ struct StreamifyVideoPlayer: View {
         NavigationStack {
             Group {
                 switch selected {
-                case .sources:
-                    if let online {
-                        CatalogSourcePanel(playback: online, qualities: qualities, quality: quality,
-                            selectQuality: { height in
-                                quality = height
-                                model.selectQuality(height: height)
-                                panel = nil
-                            },
-                            change: { provider, original in
-                                panel = nil
-                                saveCheckpoint(online)
-                                online.onSwitch(provider, original)
-                            })
-                    }
-                case .speed:
-                    VStack(spacing: 24) {
-                        Text("Playback speed").font(.title3.weight(.semibold))
-                        HStack {
-                            ForEach([Float(0.5), 0.75, 1, 1.25, 1.5], id: \.self) { rate in
-                                Button { model.setRate(rate); panel = nil } label: {
-                                    VStack(spacing: 14) {
-                                        Image(systemName: model.rate == rate ? "circle.inset.filled" : "circle").font(.title3)
-                                        Text("\(rate.formatted(.number.precision(.fractionLength(0...2))))×").font(.subheadline)
-                                    }.frame(maxWidth: .infinity, minHeight: 72)
-                                }.accessibilityLabel("\(rate) times speed").accessibilityAddTraits(model.rate == rate ? .isSelected : [])
-                                    .accessibilityIdentifier("offline-rate-\(rate)")
-                            }
-                        }
-                    }.padding(24).frame(maxHeight: .infinity)
-                case .tracks:
-                    List {
-                        Section("Audio") {
-                            if let group = model.audioGroup {
-                                ForEach(model.availableOptions(in: group), id: \.self) { option in
-                                    Button { model.select(option: option, group: group) } label: {
-                                        trackLabel(option.displayName, selected: model.selectedAudioOption == option)
-                                    }
-                                }
-                            } else { Text("This file has no alternate audio tracks.").foregroundStyle(.secondary) }
-                        }
-                        Section("Subtitles") {
-                            if let group = model.subtitleGroup {
-                                Button { disableImportedSubtitles(); model.select(option: nil, group: group) } label: { trackLabel("Off", selected: model.selectedSubtitleOption == nil && !importedEnabled && remoteTrack == nil) }
-                                ForEach(model.availableOptions(in: group), id: \.self) { option in
-                                    Button { disableImportedSubtitles(); model.select(option: option, group: group) } label: {
-                                        trackLabel(option.displayName, selected: model.selectedSubtitleOption == option && !importedEnabled && remoteTrack == nil)
-                                    }
-                                }
-                            } else if !importedCues.isEmpty || online?.source.subtitles.isEmpty == false {
-                                Button(action: disableImportedSubtitles) {
-                                    trackLabel("Off", selected: !importedEnabled && remoteTrack == nil)
-                                }
-                            } else { Text("No embedded subtitles.").foregroundStyle(.secondary) }
-                            if let online {
-                                ForEach(online.source.subtitles) { track in
-                                    Button { selectRemoteTrack(track) } label: {
-                                        HStack {
-                                            trackLabel(track.label, selected: remoteTrack == track)
-                                            if fetchingTrack && remoteTrack == track { ProgressView() }
-                                        }
-                                    }
-                                }
-                            }
-                            if !importedCues.isEmpty {
-                                Button(action: enableImportedSubtitles) {
-                                    trackLabel(current?.catalog?.kind == MediaKind.anime.rawValue ? "Saved subtitles" : "Imported subtitles", selected: importedEnabled)
-                                }
-                            }
-                            Button {
-                                panel = nil; hideTask?.cancel()
-                                Task { try? await Task.sleep(nanoseconds: 350_000_000); showSubtitleImporter = true }
-                            } label: { Label("Import SRT or VTT file", systemImage: "folder").frame(minHeight: 44) }
-                        }
-                    }
-                case .episodes:
-                    List(episodes) { item in
-                        Button { play(item); panel = nil } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(item.catalog?.episodeTitle ?? item.title).font(.subheadline.weight(.medium))
-                                    if let catalog = item.catalog { Text(catalog.episodeLabel).font(.caption).foregroundStyle(.secondary) }
-                                }
-                                Spacer()
-                                if current?.id == item.id { Image(systemName: "speaker.wave.2.fill") }
-                            }.frame(minHeight: 44)
-                        }
-                    }
+                case .sources: sourcesPanel
+                case .speed: speedPanel
+                case .tracks: tracksPanel
+                case .episodes: episodesPanel
                 }
             }
             .foregroundStyle(.white).tint(.white).background(Color.black)
             .navigationTitle(selected.title).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { panel = nil }.frame(minHeight: 44) } }
+        }
+    }
+
+    @ViewBuilder private var sourcesPanel: some View {
+        if let online {
+            CatalogSourcePanel(playback: online, qualities: qualities, quality: quality,
+                selectQuality: { height in
+                    quality = height
+                    model.selectQuality(height: height)
+                    panel = nil
+                },
+                change: { provider, original in
+                    panel = nil
+                    saveCheckpoint(online)
+                    online.onSwitch(provider, original)
+                })
+        }
+    }
+
+    private static func speedName(_ rate: Float) -> String {
+        rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
+    }
+
+    private static let playbackRates: [Float] = [0.5, 0.75, 1, 1.25, 1.5]
+
+    @ViewBuilder private var speedPanel: some View {
+        VStack(spacing: 24) {
+            Text("Playback speed").font(.title3.weight(.semibold))
+            HStack {
+                ForEach(Self.playbackRates, id: \.self) { rate in
+                    Button { model.setRate(rate); panel = nil } label: {
+                        VStack(spacing: 14) {
+                            Image(systemName: model.rate == rate ? "circle.inset.filled" : "circle").font(.title3)
+                            Text(Self.speedName(rate)).font(.subheadline)
+                        }.frame(maxWidth: .infinity, minHeight: 72)
+                    }.accessibilityLabel("\(rate) times speed").accessibilityAddTraits(model.rate == rate ? .isSelected : [])
+                        .accessibilityIdentifier("offline-rate-\(rate)")
+                }
+            }
+        }.padding(24).frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var tracksPanel: some View {
+        List {
+            Section("Audio") {
+                if let group = model.audioGroup {
+                    ForEach(model.availableOptions(in: group), id: \.self) { option in
+                        Button { model.select(option: option, group: group) } label: {
+                            trackLabel(option.displayName, selected: model.selectedAudioOption == option)
+                        }
+                    }
+                } else { Text("This file has no alternate audio tracks.").foregroundStyle(.secondary) }
+            }
+            Section("Subtitles") {
+                if let group = model.subtitleGroup {
+                    Button { disableImportedSubtitles(); model.select(option: nil, group: group) } label: { trackLabel("Off", selected: model.selectedSubtitleOption == nil && !importedEnabled && remoteTrack == nil) }
+                    ForEach(model.availableOptions(in: group), id: \.self) { option in
+                        Button { disableImportedSubtitles(); model.select(option: option, group: group) } label: {
+                            trackLabel(option.displayName, selected: model.selectedSubtitleOption == option && !importedEnabled && remoteTrack == nil)
+                        }
+                    }
+                } else if !importedCues.isEmpty || online?.source.subtitles.isEmpty == false {
+                    Button(action: disableImportedSubtitles) {
+                        trackLabel("Off", selected: !importedEnabled && remoteTrack == nil)
+                    }
+                } else { Text("No embedded subtitles.").foregroundStyle(.secondary) }
+                if let online {
+                    ForEach(online.source.subtitles) { track in
+                        Button { selectRemoteTrack(track) } label: {
+                            HStack {
+                                trackLabel(track.label, selected: remoteTrack == track)
+                                if fetchingTrack && remoteTrack == track { ProgressView() }
+                            }
+                        }
+                    }
+                }
+                if !importedCues.isEmpty {
+                    Button(action: enableImportedSubtitles) {
+                        trackLabel(current?.catalog?.kind == MediaKind.anime.rawValue ? "Saved subtitles" : "Imported subtitles", selected: importedEnabled)
+                    }
+                }
+                Button {
+                    panel = nil; hideTask?.cancel()
+                    Task { try? await Task.sleep(nanoseconds: 350_000_000); showSubtitleImporter = true }
+                } label: { Label("Import SRT or VTT file", systemImage: "folder").frame(minHeight: 44) }
+            }
+        }
+    }
+
+    @ViewBuilder private var episodesPanel: some View {
+        List(episodes) { item in
+            Button { play(item); panel = nil } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.catalog?.episodeTitle ?? item.title).font(.subheadline.weight(.medium))
+                        if let catalog = item.catalog { Text(catalog.episodeLabel).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    if current?.id == item.id { Image(systemName: "speaker.wave.2.fill") }
+                }.frame(minHeight: 44)
+            }
         }
     }
 
