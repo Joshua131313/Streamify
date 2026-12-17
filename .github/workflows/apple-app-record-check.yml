@@ -16,7 +16,7 @@ jobs:
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-          BETA_GROUP_TARGET: ${{ secrets.NEIGHBOURLY_GROUP_A9E1F5AF }}
+          BETA_GROUP_TARGET: ${{ secrets.NEIGHBOURLY_GROUP_E2884965 }}
         run: |
           node <<'ASSIGNMENT'
           const { createPrivateKey, sign } = require('node:crypto');
