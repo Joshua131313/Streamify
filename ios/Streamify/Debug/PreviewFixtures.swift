@@ -46,6 +46,11 @@ enum PreviewFixtures {
     @MainActor private static var seeded = false
     @MainActor static func seedLibrary(_ store: LibraryStore) {
         guard enabled, !seeded else { return }
+        // Continuous presentation animations can block XCTest's tap dispatch for
+        // a minute per tap. Keep regular gesture and transition tests animated.
+        if usesStableOfflineControls && ProcessInfo.processInfo.arguments.contains("--ui-native-catalog") {
+            UIView.setAnimationsEnabled(false)
+        }
         seeded = true
         if ProcessInfo.processInfo.arguments.contains("--ui-artwork-repair") {
             var brokenMovie = movie; brokenMovie.backdropPath = "/fixture-missing.jpg"; brokenMovie.posterPath = "/fixture-history-fallback.jpg"

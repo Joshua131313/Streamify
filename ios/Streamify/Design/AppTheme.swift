@@ -318,7 +318,7 @@ struct PosterGrid: View {
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: max(minimumWidth, sizeClass == .regular ? 150 : 104), maximum: max(220, minimumWidth)), spacing: 16)], alignment: .leading, spacing: 24) {
             ForEach(items, id: \.key) { PosterCard(media: $0, roomy: true) }
-        }
+        }.modifier(GridMediaPresenter())
     }
 }
 

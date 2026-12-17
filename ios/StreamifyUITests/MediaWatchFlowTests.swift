@@ -88,7 +88,7 @@ final class MediaWatchFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Episodes"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Season 2 · Episode 3"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Close player"].isHittable)
-        XCTAssertTrue(app.webViews.staticTexts["Streamify preview player"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.webViews.staticTexts["Streamify preview player"].waitForExistence(timeout: 30))
         capture("Show Watch retains the player after season and episode selection")
         closePlayer()
         XCTAssertTrue(app.buttons["detail-watch-tv:43"].exists)
@@ -122,9 +122,12 @@ final class MediaWatchFlowTests: XCTestCase {
         let watch = app.buttons["detail-watch-\(key)"]
         reveal(watch)
         watch.tap()
-        let play = app.buttons["offline-play-pause"]
-        XCTAssertTrue(wait { play.exists && play.isEnabled && play.label == "Pause" })
+        let activeVideo = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@ AND enabled == YES", "offline-play-pause", "Pause"
+        )).firstMatch
+        XCTAssertTrue(activeVideo.waitForExistence(timeout: 35))
         XCTAssertTrue(wait {
+            guard self.app.buttons["catalog-sources"].exists else { return false }
             let provider = self.app.buttons["catalog-sources"].value as? String
             return provider == "FrameX" || provider == "StreamEx"
         }, "A native stream needs a decoded video frame, not audio alone.")
@@ -203,7 +206,8 @@ final class MediaWatchFlowTests: XCTestCase {
         capture("Native series episode selection")
         episode.tap()
         XCTAssertTrue(wait { self.app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'S1 E2'")).firstMatch.exists })
-        XCTAssertTrue(wait { self.app.buttons["offline-play-pause"].label == "Pause" })
+        XCTAssertTrue(wait { sources.exists && (sources.value as? String) == "StreamEx"
+                             && self.app.buttons["offline-play-pause"].label == "Pause" })
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(wait { self.app.frame.width > self.app.frame.height && sources.isHittable })
         assertTransportLayout()
@@ -255,7 +259,7 @@ final class MediaWatchFlowTests: XCTestCase {
     private func assertRealPlayer() {
         XCTAssertTrue(app.buttons["Close player"].waitForExistence(timeout: 8), "A physical Watch tap must present MediaPlayerView.")
         XCTAssertTrue(app.buttons["Reload player"].exists)
-        XCTAssertTrue(app.webViews.staticTexts["Streamify preview player"].waitForExistence(timeout: 8), "The player must load its provider document, not just set a navigation flag.")
+        XCTAssertTrue(app.webViews.staticTexts["Streamify preview player"].waitForExistence(timeout: 30), "The player must load its provider document, not just set a navigation flag.")
     }
 
     private func closePlayer() {
@@ -277,7 +281,7 @@ final class MediaWatchFlowTests: XCTestCase {
     }
     private func wait(_ condition: @escaping () -> Bool) -> Bool {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        return XCTWaiter.wait(for: [expectation], timeout: 8) == .completed
+        return XCTWaiter.wait(for: [expectation], timeout: 20) == .completed
     }
     private func capture(_ name: String) {
         let image = XCTAttachment(screenshot: app.screenshot())

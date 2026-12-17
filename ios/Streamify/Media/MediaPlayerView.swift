@@ -50,6 +50,14 @@ struct MediaPlayerView: View {
         self.origin = origin
         _season = State(initialValue: max(1, season))
         _episode = State(initialValue: max(1, episode))
+        #if DEBUG
+        // A previous fixture may have selected Original or StreamEx. Exercise
+        // the complete provider order on each independent native test launch.
+        if PreviewFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--ui-native-catalog") {
+            _serverID = State(initialValue: "framex")
+            _selectedMode = State(initialValue: .streamify)
+        }
+        #endif
     }
     private var mode: CatalogPlayerMode {
         selectedMode ?? settings.catalogPlaybackPreference("mode").flatMap(CatalogPlayerMode.init(rawValue:)) ?? .streamify
@@ -291,6 +299,7 @@ struct MediaPlayerView: View {
                         .padding(.bottom, compactFooter ? (error == nil ? 42 : 0) : 72)
                 }
                 .transition(.opacity)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("catalog-player-chrome")
             }
         }

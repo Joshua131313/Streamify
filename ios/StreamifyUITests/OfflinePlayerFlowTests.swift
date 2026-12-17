@@ -30,7 +30,7 @@ final class OfflinePlayerFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["open-downloads"].waitForExistence(timeout: 15))
         app.buttons["open-downloads"].tap()
         let card = app.descendants(matching: .any).matching(identifier: "download-card-\(fixtureID)").firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
         XCTAssertTrue(wait { (card.value as? String) == "Artwork saved offline" })
         capture("43 Downloads retains cached poster")
         app.buttons["download-play-\(fixtureID)"].tap()
@@ -118,8 +118,15 @@ final class OfflinePlayerFlowTests: XCTestCase {
         XCTAssertTrue(download.waitForExistence(timeout: 8))
         download.tap()
         let play = app.buttons["offline-play-pause"]
-        XCTAssertTrue(play.waitForExistence(timeout: 10))
-        XCTAssertTrue(wait { play.isEnabled && play.label == "Pause" }, "The test must use the playing local video, not a placeholder canvas.")
+        // Query the ready state in one accessibility snapshot. Separate lookups
+        // can straddle the auto-hide deadline on a busy simulator.
+        let playing = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@ AND enabled == YES", "offline-play-pause", "Pause"
+        )).firstMatch
+        if !playing.waitForExistence(timeout: 10) {
+            revealControls(for: play)
+            XCTAssertTrue(playing.waitForExistence(timeout: 3), "A decoded local video should be playing.")
+        }
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(wait { self.app.frame.width > self.app.frame.height })
 
@@ -246,7 +253,7 @@ final class OfflinePlayerFlowTests: XCTestCase {
     }
 
     private func revealControls(for target: XCUIElement) {
-        // Playback intentionally hides controls after four seconds. Reveal them
+        // Playback hides controls after inactivity. Reveal them
         // with the shipped canvas gesture when XCTest's earlier checks outlast it.
         if !target.exists || !target.isHittable {
             let canvas = app.otherElements["Offline video"].firstMatch

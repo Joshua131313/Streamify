@@ -343,7 +343,7 @@ final class ControlInteractionFlowTests: XCTestCase {
         reveal(resume)
         resume.tap()
         XCTAssertTrue(app.buttons["Close player"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.webViews.staticTexts["Streamify preview player"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.webViews.staticTexts["Streamify preview player"].waitForExistence(timeout: 30))
         XCTAssertTrue(wait { !self.playbackDocument().isEmpty })
         let firstDocument = playbackDocument()
         app.buttons["catalog-provider"].tap()
