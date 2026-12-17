@@ -344,13 +344,14 @@ final class ControlInteractionFlowTests: XCTestCase {
         resume.tap()
         XCTAssertTrue(app.buttons["Close player"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.webViews.staticTexts["Streamify preview player"].waitForExistence(timeout: 30))
-        XCTAssertTrue(wait { !self.playbackDocument().isEmpty })
-        let firstDocument = playbackDocument()
+        let session = playbackDocument()
+        XCTAssertTrue(session.waitForExistence(timeout: 30))
+        let firstDocument = session.label
         app.buttons["catalog-provider"].tap()
         XCTAssertTrue(app.buttons["StreamEx"].waitForExistence(timeout: 4))
         capture("Controls online provider menu")
         app.buttons["StreamEx"].tap()
-        XCTAssertTrue(wait { self.playbackDocument() != firstDocument && !self.playbackDocument().isEmpty })
+        XCTAssertTrue(playbackDocument(excluding: firstDocument).waitForExistence(timeout: 30))
         let chosenProvider = app.buttons["catalog-provider"]
         XCTAssertTrue(wait { chosenProvider.exists && chosenProvider.label.contains("StreamEx") })
         let mode = app.buttons["catalog-player-mode"]
@@ -453,9 +454,9 @@ final class ControlInteractionFlowTests: XCTestCase {
         XCTAssertEqual(pause.label, "Resume carousel")
     }
 
-    private func playbackDocument() -> String {
-        let nonce = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Playback session ")).firstMatch
-        return nonce.exists ? nonce.label : ""
+    private func playbackDocument(excluding old: String = "") -> XCUIElement {
+        // Require a fresh fixture document, not just a different menu label.
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label != %@", "Playback session ", old)).firstMatch
     }
 
     private func element(_ identifier: String) -> XCUIElement {

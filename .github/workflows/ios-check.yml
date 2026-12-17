@@ -22,7 +22,7 @@ jobs:
   native-hls-research:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.scope == 'player-download-repair' || inputs.scope == 'native-hls-research' || inputs.scope == 'native-download-research' || inputs.scope == 'native-offline-research' || inputs.scope == 'hls-delivery-recheck' || inputs.scope == 'native-provider-research' || inputs.scope == 'native-transport-research' || inputs.scope == 'native-minimal-research' || inputs.scope == 'native-delta-research') }}
     name: Native HLS source feasibility
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +65,7 @@ jobs:
   codec-diagnostics:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.scope == 'codec-diagnostics' || inputs.scope == 'native-download-research') }}
     name: Native iPhone codec diagnostics
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -97,8 +97,8 @@ jobs:
   simulator:
     if: ${{ github.event_name != 'workflow_dispatch' || (inputs.scope != 'chat-package' && inputs.scope != 'native-provider-research' && inputs.scope != 'native-transport-research' && inputs.scope != 'native-minimal-research' && inputs.scope != 'native-delta-research' && inputs.scope != 'native-offline-research' && inputs.scope != 'native-download-research' && inputs.scope != 'codec-diagnostics' && inputs.scope != 'native-hls-research') }}
     name: iPhone UI - ${{ matrix.suite }}
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: macos-26-intel
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
