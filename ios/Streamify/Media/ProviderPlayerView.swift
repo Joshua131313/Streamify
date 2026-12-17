@@ -93,6 +93,7 @@ final class NativePlaybackModel: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var error: String?
     @Published private(set) var isExternalPlaybackActive = false
+    @Published private(set) var isPlaying = false
     private var statusObservation: NSKeyValueObservation?
     private var playbackObservation: NSKeyValueObservation?
     private var externalPlaybackObservation: NSKeyValueObservation?
@@ -108,7 +109,8 @@ final class NativePlaybackModel: ObservableObject {
     private var carPlayOwner = UUID()
     private var wantsPlayback = false
 
-    func load(_ url: URL, title: String = "Streamify", autoplay: Bool = true, resumeSeconds: Double = 0, onProgress: ((Double, Double) -> Void)? = nil) async {
+    func load(_ url: URL, title: String = "Streamify", autoplay: Bool = true, resumeSeconds: Double = 0,
+              onProgress: ((Double, Double) -> Void)? = nil) async {
         stop()
         wantsPlayback = autoplay
         self.resumeSeconds = resumeSeconds
@@ -168,11 +170,12 @@ final class NativePlaybackModel: ObservableObject {
                     self.restoreIfPossible(); self.capture()
                 }
             }
-            playbackObservation = created.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
-                guard observed.timeControlStatus == .paused else { return }
+            playbackObservation = created.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observed, _ in
+                let state = observed.timeControlStatus
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == request else { return }
-                    self.capture(force: true)
+                    self.isPlaying = state == .playing
+                    if state == .paused { self.capture(force: true) }
                 }
             }
             endingObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
@@ -239,6 +242,7 @@ final class NativePlaybackModel: ObservableObject {
         player = nil
         isExternalPlaybackActive = false
         loading = false
+        isPlaying = false
         onProgress = nil
     }
     private func restoreIfPossible() {
@@ -266,6 +270,7 @@ final class NativePlaybackModel: ObservableObject {
         }
     }
     private func fail(_ message: String) {
+        capture(force: true)
         CarPlayPlaybackCoordinator.shared.detach(owner: carPlayOwner)
         wantsPlayback = false
         player?.pause()
@@ -377,6 +382,7 @@ struct ProviderPlaybackSurface: View {
     var systemPiP: SportsSystemPiP? = nil
     var loadingGame: SportsGame? = nil
     var loadingSubtitle: String? = nil
+    var onPlaybackState: ((Bool) -> Void)? = nil
     @State private var loading = true
     @State private var error: String?
     @State private var webFallbackURL: URL?
@@ -384,7 +390,9 @@ struct ProviderPlaybackSurface: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var usesWebFallback: Bool { webFallbackURL == url }
-    private var route: ProviderPlaybackRoute { .resolve(url: url, direct: direct, webFallback: usesWebFallback) }
+    private var route: ProviderPlaybackRoute {
+        .resolve(url: url, direct: direct, webFallback: usesWebFallback)
+    }
 
     var body: some View {
         ZStack {
@@ -406,7 +414,7 @@ struct ProviderPlaybackSurface: View {
                 if let error = nativePlayback.error { failureMessage(error, canTryWeb: true) }
             } else {
                 PlayerWebView(url: url, reload: reload, direct: route == .webDirect, referer: referer,
-                    resumeSeconds: resumeSeconds, onProgress: onProgress, systemPiP: systemPiP,
+                    resumeSeconds: resumeSeconds, onProgress: onProgress, onPlaybackState: onPlaybackState, systemPiP: systemPiP,
                     autoplay: autoplay || preferProviderControlsFullscreen,
                     preferProviderControlsFullscreen: preferProviderControlsFullscreen, loading: $loading, error: $error)
                 if loading {
@@ -429,6 +437,11 @@ struct ProviderPlaybackSurface: View {
         .onDisappear { nativePlayback.stop() }
         .onChange(of: url) { _, _ in webFallbackURL = nil }
         .onChange(of: direct) { _, _ in webFallbackURL = nil }
+        .onChange(of: nativePlayback.isPlaying) { _, playing in
+            if route == .nativeVideo { onPlaybackState?(playing) }
+        }
+        .onChange(of: nativePlayback.error) { _, error in if error != nil { onPlaybackState?(false) } }
+        .onChange(of: error) { _, error in if error != nil { onPlaybackState?(false) } }
         .onChange(of: scenePhase) { _, phase in
             nativePlayback.pauseForBackground(isInBackground: phase == .background, preservingPlayback: preservePlaybackOnBackground)
         }
@@ -494,6 +507,7 @@ private struct PlayerWebView: UIViewRepresentable {
     let referer: URL?
     let resumeSeconds: Double
     let onProgress: ((Double, Double) -> Void)?
+    let onPlaybackState: ((Bool) -> Void)?
     let systemPiP: SportsSystemPiP?
     let autoplay: Bool
     let preferProviderControlsFullscreen: Bool
@@ -637,17 +651,20 @@ private struct PlayerWebView: UIViewRepresentable {
                 controller.addUserScript(WKUserScript(source: SportsProviderFullscreenScript.source,
                     injectionTime: .atDocumentStart, forMainFrameOnly: false))
             }
-            if parent.onProgress != nil {
+            if parent.onProgress != nil || parent.onPlaybackState != nil {
                 controller.addUserScript(WKUserScript(source: PlaybackProgressScript.document(token: token, resumeSeconds: parent.resumeSeconds),
                     injectionTime: .atDocumentEnd, forMainFrameOnly: false))
             }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard parent.onProgress != nil, message.name == "streamifyProgress", message.webView === webView,
+            guard parent.onProgress != nil || parent.onPlaybackState != nil,
+                  message.name == "streamifyProgress", message.webView === webView,
                   message.frameInfo.securityOrigin.`protocol` == "https",
                   let body = message.body as? [String: Any], body["token"] as? String == token,
-                  let position = body["position"] as? NSNumber, let duration = body["duration"] as? NSNumber else { return }
+                  let position = body["position"] as? NSNumber, let duration = body["duration"] as? NSNumber,
+                  PlaybackSample(position: position.doubleValue, duration: duration.doubleValue) != nil else { return }
+            if let playing = body["playing"] as? Bool { parent.onPlaybackState?(playing) }
             let now = ProcessInfo.processInfo.systemUptime
             guard now - lastMessageAt >= 0.25 else { return }
             lastMessageAt = now

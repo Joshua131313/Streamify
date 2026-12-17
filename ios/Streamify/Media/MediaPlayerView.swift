@@ -1,5 +1,11 @@
 import SwiftUI
 
+private enum CatalogPlayerMode: String, CaseIterable {
+    case streamify, original
+    var title: String { self == .streamify ? "Streamify player" : "Original player" }
+    static let providers = StreamifyPlayerAPI.providers
+}
+
 struct MediaPlayerView: View {
     let media: MediaItem
     private let origin: MediaPlaybackOrigin?
@@ -7,17 +13,36 @@ struct MediaPlayerView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @StateObject private var interactionScope = CatalogPlayerInteractionScope()
     @State private var season: Int
     @State private var episode: Int
     @State private var serverID = ""
+    @State private var selectedMode: CatalogPlayerMode?
+    @State private var unavailableSource: (request: String, index: Int)?
     @AppStorage("streamify.ios.animeSource") private var animeSourceID = "323-sub"
     @State private var direct = false
     @State private var reload = 0
-    @State private var url: URL?
-    @State private var referer: URL?
+    @State private var loaded: LoadedSource?
     @State private var error: String?
     @State private var details: MediaDetails?
     @State private var showEpisodes = false
+    @State private var autoAdvanceCancelled = false
+    @State private var chromeVisible = true
+    @State private var playbackPlaying: Bool?
+    @State private var interacting = false
+    @State private var chromeHideTask: Task<Void, Never>?
+
+    private struct LoadedSource {
+        let request: String
+        let url: URL
+        var referer: URL? = nil
+        var native: StreamifyPlayerAPI.Source?
+        var nativeProvider: String? { native?.provider }
+        var providerIndex = 0
+    }
 
     init(media: MediaItem, season: Int = 1, episode: Int = 1, origin: MediaPlaybackOrigin? = nil) {
         self.media = media
@@ -25,15 +50,43 @@ struct MediaPlayerView: View {
         _season = State(initialValue: max(1, season))
         _episode = State(initialValue: max(1, episode))
     }
+    private var mode: CatalogPlayerMode {
+        selectedMode ?? settings.catalogPlaybackPreference("mode").flatMap(CatalogPlayerMode.init(rawValue:)) ?? .streamify
+    }
     private var activeServer: MediaServer? {
-        let id = serverID.isEmpty ? settings.serverID : serverID
+        let defaultID = settings.serverID == "vidy" && mode == .streamify ? "framex" : settings.serverID
+        let id = serverID.isEmpty ? (settings.catalogPlaybackPreference("provider") ?? defaultID) : serverID
         return settings.servers.first { $0.id == id } ?? settings.servers.first
     }
     private var animeSource: AnimePlaybackSource {
         AnimePlaybackSource.all.first { $0.id == animeSourceID } ?? AnimePlaybackSource.all[0]
     }
-    private var sourceLabel: String { media.kind == .anime ? animeSource.label : (activeServer?.label ?? "Choose source") }
-    private var loadID: String { "\(media.key):\(season):\(episode):\(media.kind == .anime ? animeSourceID : (activeServer?.id ?? "")):\(reload)" }
+    private var current: LoadedSource? { loaded?.request == loadID ? loaded : nil }
+    private var sourceLabel: String {
+        if media.kind == .anime { return animeSource.label }
+        let id = current?.nativeProvider ?? activeServer?.id
+        return settings.servers.first { $0.id == id }?.label ?? "Choose source"
+    }
+    private var requestID: String {
+        let intent = media.kind == .anime ? "\(animeSourceID):\(direct)" : "\(mode.rawValue):\(activeServer?.id ?? "")"
+        return "\(media.key):\(season):\(episode):\(intent):\(reload)"
+    }
+    private var firstProviderIndex: Int { unavailableSource?.request == requestID ? (unavailableSource?.index ?? 0) : 0 }
+    private var loadID: String { "\(requestID):\(firstProviderIndex)" }
+
+    private func setMode(_ newMode: CatalogPlayerMode) {
+        guard newMode != mode else {
+            if newMode == .streamify && current?.native == nil { reload += 1 }
+            return
+        }
+        if newMode == .streamify, !CatalogPlayerMode.providers.contains(activeServer?.id ?? "") {
+            let last = settings.catalogPlaybackPreference("lastNative") ?? "framex"
+            serverID = CatalogPlayerMode.providers.contains(last) ? last : "framex"
+            settings.setCatalogPlaybackPreference(serverID, for: "provider")
+        }
+        selectedMode = newMode
+        settings.setCatalogPlaybackPreference(newMode.rawValue, for: "mode")
+    }
     private var next: (season: Int, episode: Int)? {
         guard media.kind != .movie, let details,
               let current = details.seasons.first(where: { $0.number == season }) else { return nil }
@@ -44,8 +97,7 @@ struct MediaPlayerView: View {
         return nil
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
+    private var chromeHeader: some View {
             HStack(spacing: 10) {
                 Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
                     .accessibilityLabel("Close player")
@@ -58,20 +110,56 @@ struct MediaPlayerView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 AirPlayButton().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
             }.padding(.horizontal, 8).frame(minHeight: 58)
+    }
 
+    private var playbackSurface: some View {
             ZStack {
                 Color.black
-                if let url {
+                if let current {
                     let identity = PlaybackIdentity(mediaKey: media.key, season: season, episode: episode)
                     let session = loadID
                     let resume = identity.resumeSeconds(from: library.history.first { $0.id == media.key })
-                    ProviderPlaybackSurface(url: url, playbackTitle: media.title, reload: reload, direct: direct, referer: referer,
-                        resumeSeconds: resume, onProgress: { position, duration in
-                            // A detached old player must never overwrite the newly selected episode.
-                            guard session == loadID, identity.season == season, identity.episode == episode else { return }
-                            library.record(media, season: identity.season, episode: identity.episode,
-                                positionSeconds: position, durationSeconds: duration)
-                        }, autoplay: true).id(loadID)
+                    let intent = requestID
+                    let progress: (Double, Double) -> Void = { position, duration in
+                        guard session == loadID, identity.season == season, identity.episode == episode else { return }
+                        library.record(media, season: identity.season, episode: identity.episode,
+                            positionSeconds: position, durationSeconds: duration)
+                    }
+                    if let native = current.native {
+                        StreamifyVideoPlayer(online: CatalogPlayback(
+                            source: native, media: media, season: season, episode: episode,
+                            resume: resume, providerLabel: sourceLabel, episodesOpen: showEpisodes,
+                            onProgress: progress,
+                            onFailure: {
+                                guard session == loadID else { return }
+                                unavailableSource = (intent, current.providerIndex + 1)
+                            },
+                            onStarted: {
+                                guard session == loadID else { return }
+                                settings.setCatalogPlaybackPreference(native.provider, for: "lastNative")
+                            },
+                            onSwitch: { provider, original in
+                                guard session == loadID else { return }
+                                chooseProvider(provider)
+                                setMode(original ? .original : .streamify)
+                            },
+                            onEpisodes: { showEpisodes = true },
+                            onNext: next.map { target in
+                                { guard session == loadID else { return }
+                                  season = target.season
+                                  episode = target.episode }
+                            }
+                        ), cancelled: $autoAdvanceCancelled)
+                        .id(session)
+                    } else {
+                        ProviderPlaybackSurface(url: current.url, playbackTitle: media.title, reload: reload,
+                            direct: media.kind == .anime && direct, referer: current.referer,
+                            resumeSeconds: resume, onProgress: progress, autoplay: true, onPlaybackState: { playing in
+                                guard session == loadID, playbackPlaying != playing else { return }
+                                playbackPlaying = playing
+                                if playing { scheduleChromeHide() } else { revealChrome() }
+                            }).id(session)
+                    }
                 } else if let error {
                     VStack(spacing: 16) {
                         Image(systemName: "play.slash").font(.largeTitle)
@@ -83,7 +171,9 @@ struct MediaPlayerView: View {
                     VStack(spacing: 14) { ProgressView().tint(.white); Text("Finding your source…").font(.subheadline) }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
+    private var chromeFooter: some View {
             VStack(spacing: 12) {
                 HStack(spacing: 12) {
                     Menu {
@@ -95,10 +185,14 @@ struct MediaPlayerView: View {
                                 }
                             }
                         } else {
-                            ForEach(settings.servers) { source in
-                                Button { serverID = source.id } label: {
-                                    if activeServer?.id == source.id { Label(source.label, systemImage: "checkmark") }
-                                    else { Text(source.label) }
+                            Section("Streamify player sources") {
+                                ForEach(settings.servers.filter { CatalogPlayerMode.providers.contains($0.id) }) { source in
+                                    providerOption(source)
+                                }
+                            }
+                            Section("Other providers · Original player") {
+                                ForEach(settings.servers.filter { !CatalogPlayerMode.providers.contains($0.id) }) { source in
+                                    providerOption(source)
                                 }
                             }
                         }
@@ -110,10 +204,24 @@ struct MediaPlayerView: View {
                         }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 44).streamifyControlSurface()
                     }.buttonStyle(HapticPlainButtonStyle())
                     Button { reload += 1 } label: { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).streamifyControlSurface() }.accessibilityLabel("Reload player")
-                    Button { direct.toggle() } label: { Image(systemName: direct ? "rectangle.inset.filled" : "rectangle.on.rectangle").frame(width: 44, height: 44).streamifyControlSurface() }
-                        .accessibilityLabel(direct ? "Switch to embed mode" : "Switch to direct mode")
-                    if let url {
-                        Button { openURL(url) } label: { Image(systemName: "safari").frame(width: 44, height: 44).streamifyControlSurface() }.accessibilityLabel("Open source in Safari")
+                    if media.kind == .anime {
+                        Button { direct.toggle() } label: { Image(systemName: direct ? "rectangle.inset.filled" : "rectangle.on.rectangle").frame(width: 44, height: 44).streamifyControlSurface() }
+                            .accessibilityLabel(direct ? "Switch to embed mode" : "Switch to direct mode")
+                    } else {
+                        Menu {
+                            ForEach(CatalogPlayerMode.allCases, id: \.self) { choice in
+                                Button { setMode(choice) } label: {
+                                    if (current != nil && current?.native == nil ? CatalogPlayerMode.original : mode) == choice { Label(choice.title, systemImage: "checkmark") }
+                                    else { Text(choice.title) }
+                                }
+                            }
+                        } label: {
+                            Label(current != nil && current?.native == nil ? "Original player" : mode.title, systemImage: "play.rectangle")
+                                .lineLimit(1).padding(.horizontal, 12).frame(minHeight: 44).streamifyControlSurface()
+                        }.buttonStyle(HapticPlainButtonStyle()).accessibilityIdentifier("catalog-player-mode")
+                    }
+                    if let current, current.nativeProvider == nil {
+                        Button { openURL(current.url) } label: { Image(systemName: "safari").frame(width: 44, height: 44).streamifyControlSurface() }.accessibilityLabel("Open source in Safari")
                     }
                 }
                 MediaDownloadButton(media: media, season: season, episode: episode)
@@ -129,14 +237,62 @@ struct MediaPlayerView: View {
                         }
                     }
                 }
-                Text("\(direct ? "Direct" : "Embed") mode · Source availability varies. AirPlay depends on the source.")
-                    .font(.caption2).foregroundStyle(.white.opacity(0.5)).frame(maxWidth: .infinity, alignment: .leading)
+                if media.kind == .anime {
+                    Text("\(direct ? "Direct" : "Embed") mode · Source availability varies. AirPlay depends on the source.")
+                        .font(.caption2).foregroundStyle(.white.opacity(0.5)).frame(maxWidth: .infinity, alignment: .leading)
+                } else if mode == .streamify, let current, current.nativeProvider == nil {
+                    Text("Using the original player for \(sourceLabel)")
+                        .font(.caption).foregroundStyle(.white.opacity(0.7)).frame(maxWidth: .infinity, alignment: .leading)
+                }
             }.font(.subheadline.weight(.medium)).padding(.horizontal, 16).padding(.bottom, 12)
+    }
+
+    var body: some View {
+        ZStack {
+            // The player never resizes or detaches when app chrome fades.
+            playbackSurface
+            if current?.native == nil && chromeVisible {
+                VStack(spacing: 0) {
+                    chromeHeader.background(LinearGradient(colors: [.black.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom))
+                    Spacer(minLength: 0)
+                    chromeFooter.padding(.top, 18)
+                        .background(LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom))
+                        // Leave the provider/AVKit's transport strip reachable.
+                        .padding(.bottom, 72)
+                }
+                .transition(.opacity)
+                .accessibilityIdentifier("catalog-player-chrome")
+            }
         }
         .background(.black).foregroundStyle(.white).preferredColorScheme(.dark)
-        .mediaPlayerCardDismissal(origin: origin, sessionKey: loadID, enabled: !showEpisodes) { dismiss() }
+        .background {
+            if current?.native == nil {
+                CatalogPlayerInteractionObserver(scope: interactionScope) { active in
+                    interacting = active
+                    revealChrome()
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active: revealChrome()
+            case .ended: scheduleChromeHide()
+            }
+        }
+        .mediaPlayerCardDismissal(origin: origin, sessionKey: loadID, enabled: !showEpisodes && current?.native == nil) { dismiss() }
         .presentationBackground(.clear)
-        .task(id: loadID) { await loadSource() }
+        .task(id: loadID) {
+            playbackPlaying = nil; revealChrome()
+            await loadSource()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { revealChrome() } else { chromeHideTask?.cancel() }
+        }
+        .onChange(of: voiceOver) { _, _ in revealChrome() }
+        .onChange(of: "\(season):\(episode)") { _, _ in autoAdvanceCancelled = false }
+        .onChange(of: showEpisodes) { _, _ in revealChrome() }
+        .onChange(of: error) { _, error in if error != nil { revealChrome() } }
+        .onDisappear { chromeHideTask?.cancel() }
         .task {
             do { details = try await settings.client.details(media) } catch { /* Playback can still use the chosen source. */ }
         }
@@ -147,22 +303,90 @@ struct MediaPlayerView: View {
         }
     }
 
+    private var canHideChrome: Bool {
+        CatalogPlayerChromePolicy.canHide(playing: playbackPlaying, loaded: current != nil, error: error != nil,
+            interacting: interacting, panelOpen: showEpisodes, voiceOver: voiceOver, sceneActive: scenePhase == .active)
+    }
+
+    private func revealChrome() {
+        chromeHideTask?.cancel()
+        if !chromeVisible {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { chromeVisible = true }
+        }
+        scheduleChromeHide()
+    }
+
+    private func scheduleChromeHide() {
+        chromeHideTask?.cancel()
+        guard canHideChrome else { return }
+        let request = loadID
+        chromeHideTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(CatalogPlayerChromePolicy.idleSeconds)) } catch { return }
+            guard !Task.isCancelled, request == loadID, canHideChrome else { return }
+            if interactionScope.hasPresentedControls { scheduleChromeHide(); return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { chromeVisible = false }
+        }
+    }
+
+    private func providerOption(_ source: MediaServer) -> some View {
+        Button {
+            chooseProvider(source.id)
+        } label: {
+            if (current?.nativeProvider ?? activeServer?.id) == source.id { Label(source.label, systemImage: "checkmark") }
+            else { Text(source.label) }
+        }
+    }
+
+    private func chooseProvider(_ id: String) {
+        serverID = id
+        settings.setCatalogPlaybackPreference(id, for: "provider")
+        reload += 1
+    }
+
+    private func resolve(_ provider: String, season: Int, episode: Int) async throws -> StreamifyPlayerAPI.Source {
+        #if DEBUG
+        if PreviewFixtures.enabled {
+            let arguments = ProcessInfo.processInfo.arguments
+            guard arguments.contains("--ui-native-catalog"),
+                  let url = Bundle.main.url(forResource: "offline-player", withExtension: "mp4") else {
+                throw URLError(.resourceUnavailable)
+            }
+            if arguments.contains("--ui-catalog-fail-first"), provider == "framex" {
+                return .init(url: url.appendingPathExtension("missing"), mimeType: "video/mp4", provider: provider)
+            }
+            return .init(url: url, mimeType: "video/mp4", provider: provider)
+        }
+        #endif
+        return try await StreamifyPlayerAPI.resolve(media: media, season: season, episode: episode, provider: provider)
+    }
+
     @MainActor private func loadSource() async {
         let request = loadID
         let requestedSeason = season
         let requestedEpisode = episode
-        url = nil; referer = nil; error = nil
+        let requestedServer = activeServer
+        let startIndex = firstProviderIndex
+        error = nil
         do {
-            let resolved: URL
-            var resolvedReferer: URL?
+            let source: LoadedSource
             if media.kind == .anime {
                 let anime = try await AnikotoResolver.shared.resolve(media: media, episode: requestedEpisode, source: animeSource, client: settings.client)
-                resolved = anime.url; resolvedReferer = anime.referer
-            } else if let address = activeServer?.url(media: media, season: requestedSeason, episode: requestedEpisode) { resolved = address }
-            else { throw AnimePlaybackError.unavailable("No video providers are configured. Check that media-servers.json is included in the app resources.") }
+                source = LoadedSource(request: request, url: anime.url, referer: anime.referer)
+            } else if let requestedServer, let address = requestedServer.url(media: media, season: requestedSeason, episode: requestedEpisode) {
+                let candidates = mode == .original ? [] : StreamifyPlayerAPI.candidates(for: requestedServer.id)
+                var native: LoadedSource?
+                for (index, provider) in candidates.enumerated().dropFirst(startIndex) {
+                    if let resolved = try? await resolve(provider, season: requestedSeason, episode: requestedEpisode) {
+                        native = LoadedSource(request: request, url: resolved.url, native: resolved, providerIndex: index)
+                        break
+                    }
+                    try Task.checkCancellation()
+                }
+                source = native ?? LoadedSource(request: request, url: address)
+            } else { throw AnimePlaybackError.unavailable("No video providers are configured.") }
             try Task.checkCancellation()
             guard request == loadID else { return }
-            referer = resolvedReferer; url = resolved
+            loaded = source
             // Opening a provider is history, not proof that the provider's video played.
             library.record(media, season: requestedSeason, episode: requestedEpisode)
         } catch is CancellationError { return }

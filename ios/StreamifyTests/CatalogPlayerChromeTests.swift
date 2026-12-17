@@ -1,0 +1,54 @@
+import XCTest
+import UIKit
+@testable import Streamify
+
+final class CatalogPlayerChromeTests: XCTestCase {
+    func testAutoAdvanceNeedsFiveActiveSecondsAndFiresOnce() {
+        var clock = EpisodeCountdown()
+        XCTAssertFalse(clock.tick(2.5, active: true))
+        XCTAssertFalse(clock.tick(30, active: false))
+        XCTAssertFalse(clock.tick(.infinity, active: true))
+        XCTAssertEqual(clock.fraction, 0.5)
+        XCTAssertFalse(clock.tick(2.4, active: true))
+        XCTAssertTrue(clock.tick(0.11, active: true))
+        XCTAssertFalse(clock.tick(0.1, active: true))
+        XCTAssertEqual(clock.fraction, 1)
+    }
+
+    private func canHide(playing: Bool? = true, loaded: Bool = true, error: Bool = false,
+                         interacting: Bool = false, panel: Bool = false, voiceOver: Bool = false,
+                         active: Bool = true) -> Bool {
+        CatalogPlayerChromePolicy.canHide(playing: playing, loaded: loaded, error: error,
+            interacting: interacting, panelOpen: panel, voiceOver: voiceOver, sceneActive: active)
+    }
+
+    func testOnlyConfirmedPlayingCanHideControls() {
+        XCTAssertFalse(canHide(playing: nil), "A loaded provider document alone is not proof that its video is playing.")
+        XCTAssertFalse(canHide(playing: false), "Paused and buffering playback keep controls visible.")
+        XCTAssertFalse(canHide(loaded: false))
+        XCTAssertTrue(canHide())
+    }
+
+    func testControlsRemainDuringTouchMenusAccessibilityAndInactiveScene() {
+        XCTAssertFalse(canHide(interacting: true), "Holding a seek slider must not hide its transport controls.")
+        XCTAssertFalse(canHide(panel: true))
+        XCTAssertFalse(canHide(voiceOver: true))
+        XCTAssertFalse(canHide(active: false))
+        XCTAssertFalse(canHide(error: true))
+    }
+
+    @MainActor
+    func testPassiveObserverCannotCancelOrDelayNativeAndProviderControls() {
+        let observer = CatalogPlayerInteractionObserver.PassiveTouches()
+        let competing = UITapGestureRecognizer()
+        XCTAssertFalse(observer.canPrevent(competing))
+        XCTAssertFalse(observer.canBePrevented(by: competing))
+        // The coordinator supplies explicit non-delaying flags before attach.
+        let scope = CatalogPlayerInteractionScope()
+        let bridge = CatalogPlayerInteractionObserver(scope: scope, onInteraction: { _ in })
+        let coordinator = bridge.makeCoordinator()
+        XCTAssertFalse(coordinator.observer.cancelsTouchesInView)
+        XCTAssertFalse(coordinator.observer.delaysTouchesBegan)
+        XCTAssertFalse(coordinator.observer.delaysTouchesEnded)
+    }
+}

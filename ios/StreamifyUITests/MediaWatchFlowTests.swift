@@ -10,6 +10,10 @@ final class MediaWatchFlowTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = ["--ui-fixtures"]
+        if name.contains("testNative") {
+            app.launchArguments += ["--ui-native-catalog", "--ui-stable-offline-controls"]
+            if name.contains("Fallback") { app.launchArguments.append("--ui-catalog-fail-first") }
+        }
         app.launch()
         XCTAssertTrue(app.buttons["tab-home"].waitForExistence(timeout: 15))
     }
@@ -111,6 +115,94 @@ final class MediaWatchFlowTests: XCTestCase {
         app.buttons["close-media-details"].tap()
         XCTAssertTrue(app.buttons["tab-library"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["tab-library"].isSelected)
+    }
+
+    private func startNative(_ key: String) {
+        openDetail(key)
+        let watch = app.buttons["detail-watch-\(key)"]
+        reveal(watch)
+        watch.tap()
+        let play = app.buttons["offline-play-pause"]
+        XCTAssertTrue(wait { play.exists && play.isEnabled && play.label == "Pause" })
+        XCTAssertFalse(app.buttons["Reload player"].exists)
+        XCTAssertFalse(app.webViews.staticTexts["Streamify preview player"].exists)
+        assertTransportLayout()
+    }
+
+    private func assertTransportLayout() {
+        let controls = ["offline-close", "offline-lock", "offline-play-pause",
+                        "offline-speed", "offline-audio-subtitles", "catalog-sources"]
+            .map { app.buttons[$0] }
+        for control in controls {
+            XCTAssertTrue(control.isHittable, "\(control.identifier) must be reachable")
+            XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(control.frame))
+        }
+        for (index, button) in controls.enumerated() {
+            for other in controls.dropFirst(index + 1) {
+                XCTAssertFalse(button.frame.insetBy(dx: 1, dy: 1).intersects(other.frame))
+            }
+        }
+        XCTAssertTrue(app.sliders["offline-progress"].isHittable)
+        XCTAssertTrue(app.staticTexts["offline-remaining"].exists)
+        XCTAssertEqual(app.buttons["offline-play-pause"].frame.midX, app.frame.midX, accuracy: 12)
+    }
+
+    func testNativeMovieControlsAndOriginalPlayer() {
+        startNative("movie:42")
+        XCTAssertFalse(app.buttons["catalog-episodes"].exists)
+        capture("Native movie portrait")
+        let play = app.buttons["offline-play-pause"]
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Play" })
+        app.sliders["offline-progress"].adjust(toNormalizedSliderPosition: 0.4)
+        app.buttons["offline-speed"].tap()
+        let rate = app.buttons["offline-rate-1.5"]
+        XCTAssertTrue(rate.waitForExistence(timeout: 5))
+        capture("Native playback speed")
+        rate.tap()
+        XCTAssertTrue(wait { self.app.buttons["offline-audio-subtitles"].isHittable })
+        app.buttons["offline-audio-subtitles"].tap()
+        XCTAssertTrue(app.navigationBars["Audio & Subtitles"].waitForExistence(timeout: 5))
+        capture("Native audio and subtitles")
+        app.navigationBars.buttons["Done"].tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait { self.app.frame.width > self.app.frame.height && play.isHittable })
+        assertTransportLayout()
+        capture("Native movie landscape")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(wait { self.app.frame.width < self.app.frame.height && play.isHittable })
+        app.buttons["catalog-sources"].tap()
+        XCTAssertTrue(app.buttons["catalog-quality-0"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["catalog-source-streamex"].exists)
+        capture("Native source and quality")
+        let original = app.buttons["catalog-original"]
+        if !original.isHittable { app.swipeUp() }
+        original.tap()
+        assertRealPlayer()
+        XCTAssertFalse(app.buttons["offline-play-pause"].exists)
+        closePlayer()
+    }
+
+    func testNativeShowFallbackAndEpisodeSelection() {
+        startNative("tv:43")
+        let sources = app.buttons["catalog-sources"]
+        XCTAssertEqual(sources.value as? String, "StreamEx")
+        XCTAssertTrue(app.buttons["catalog-episodes"].isHittable)
+        XCTAssertTrue(app.buttons["catalog-next"].waitForExistence(timeout: 5))
+        capture("Native series fallback portrait")
+        app.buttons["catalog-episodes"].tap()
+        let episode = app.buttons["player-episode-choice-1-2"]
+        XCTAssertTrue(episode.waitForExistence(timeout: 8))
+        capture("Native series episode selection")
+        episode.tap()
+        XCTAssertTrue(wait { self.app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'S1 E2'")).firstMatch.exists })
+        XCTAssertTrue(wait { self.app.buttons["offline-play-pause"].label == "Pause" })
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(wait { self.app.frame.width > self.app.frame.height && sources.isHittable })
+        assertTransportLayout()
+        capture("Native series landscape")
+        app.buttons["offline-close"].tap()
+        XCTAssertTrue(app.buttons["close-media-details"].waitForExistence(timeout: 5))
     }
 
     private func openDetail(_ key: String) {

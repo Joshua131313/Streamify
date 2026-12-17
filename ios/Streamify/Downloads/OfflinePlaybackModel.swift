@@ -106,92 +106,10 @@ final class OfflinePlaybackModel: ObservableObject {
                 asset = validated.asset; loadedDuration = validated.duration; preferredAudio = nil
                 validatedAudioGroup = nil
             }
-            try Task.checkCancellation()
-            guard generation == request else { return }
-            let audio: AVMediaSelectionGroup?
-            if let validatedAudioGroup { audio = validatedAudioGroup }
-            else { audio = try? await asset.loadMediaSelectionGroup(for: .audible) }
-            let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
-            try Task.checkCancellation()
-            guard generation == request else { return }
-            try PlaybackAudioSession.activate()
-            usesOfflinePackage = isHLSPackage
-            duration = loadedDuration; audioGroup = audio; subtitleGroup = subtitles
             let saved = defaults.dictionary(forKey: storageKey(item.id))
-            resumePoint = OfflinePlaybackPolicy.resume((saved?["position"] as? NSNumber)?.doubleValue ?? 0, duration: duration)
-            let item = AVPlayerItem(asset: asset)
-            if let audio, let preferredAudio { item.select(preferredAudio, in: audio) }
-            let created = AVPlayer(playerItem: item)
-            created.allowsExternalPlayback = true
-            player = created; observers.player = created
-            CarPlayPlaybackCoordinator.shared.attach(player: created, title: playbackTitle, owner: carPlayOwner,
-                onPlay: { [weak self] in self?.setPlayback(true) },
-                onPause: { [weak self] in self?.setPlayback(false) })
-            observers.observations.append(created.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] observed, _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == request, self.player === observed else { return }
-                    self.isExternalPlaybackActive = observed.isExternalPlaybackActive
-                }
-            })
-            seekController = OfflineSeekController(driver: AVPlayerOfflineSeekDriver(player: created)) { [weak self] result in
-                guard let self, self.generation == request else { return }
-                self.seeking = false
-                switch result {
-                case .completed(let actual):
-                    self.position = OfflinePlaybackPolicy.seek(actual, duration: self.duration)
-                    // A paused seek to EOF need not emit a play-to-end event.
-                    // Derive the ending state from the actual native playhead.
-                    if OfflinePlaybackPolicy.isAtEnd(actual, duration: self.duration) {
-                        self.finished = true; self.wantsPlayback = false; self.isPlaying = false
-                    }
-                case .failed(let actual):
-                    if let actual { self.position = OfflinePlaybackPolicy.seek(actual, duration: self.duration) }
-                    self.seekMessage = "Couldn’t seek to that point. Try again."
-                }
-                self.capture(force: true)
-                if self.wantsPlayback { self.player?.playImmediately(atRate: self.rate) }
-                else { self.player?.pause() }
-                self.isBuffering = self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
-            }
-            if let audio { selectedAudioOption = item.currentMediaSelection.selectedMediaOption(in: audio) }
-            if let subtitles { selectedSubtitleOption = item.currentMediaSelection.selectedMediaOption(in: subtitles) }
-            observers.observations.append(item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == request else { return }
-                    if observed.status == .readyToPlay { self.prepareToPlay(request: request) }
-                    else if observed.status == .failed { self.fail(observed.error.map { OfflineVideoError.classify($0) } ?? .unplayable) }
-                }
-            })
-            observers.observations.append(created.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observed, _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == request else { return }
-                    self.isPlaying = observed.timeControlStatus == .playing
-                    self.isBuffering = self.seeking || !self.isReady || observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
-                    if self.isPlaying, observed.rate != self.rate { observed.rate = self.rate }
-                    if observed.timeControlStatus == .paused { self.capture(force: true) }
-                }
-            })
-            observers.time = created.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == request else { return }; self.capture()
-                }
-            }
-            observers.notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == request, !self.seeking,
-                          let actual = self.player?.currentTime().seconds, actual.isFinite,
-                          actual >= self.duration - 0.5 else { return }
-                    self.finished = true; self.wantsPlayback = false; self.isPlaying = false
-                    self.position = self.duration; self.capture(force: true)
-                    if let id = self.itemID { self.defaults.removeObject(forKey: self.storageKey(id)) }
-                }
-            })
-            observers.notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] notification in
-                let problem = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error).map { OfflineVideoError.classify($0) } ?? .unplayable
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == request else { return }; self.fail(problem)
-                }
-            })
+            resumePoint = (saved?["position"] as? NSNumber)?.doubleValue ?? 0
+            try await install(asset: asset, duration: loadedDuration, preferredAudio: preferredAudio,
+                validatedAudioGroup: validatedAudioGroup, isHLSPackage: isHLSPackage, title: playbackTitle, request: request)
         } catch is CancellationError {
             if generation == request { teardown() }
         } catch {
@@ -199,8 +117,143 @@ final class OfflinePlaybackModel: ObservableObject {
         }
     }
 
+    // Only catalog sources validated by StreamifyPlayerAPI enter this path.
+    // Streaming and downloads then share one player, seek queue and observation lifetime.
+    func loadOnline(_ source: StreamifyPlayerAPI.Source, title: String, resume: Double, autoplay: Bool) async {
+        teardown()
+        let request = UUID()
+        generation = request
+        error = nil
+        videoError = nil
+        isBuffering = true
+        wantsPlayback = autoplay
+        resumePoint = resume
+        let options = source.url.isFileURL ? nil : [AVURLAssetOverrideMIMETypeKey: source.mimeType]
+        let asset = AVURLAsset(url: source.url, options: options)
+        do {
+            guard try await asset.load(.isPlayable) else { throw OfflineVideoError.unplayable }
+            let seconds = try await asset.load(.duration).seconds
+            try await install(asset: asset, duration: seconds.isFinite ? seconds : 0,
+                preferredAudio: nil, validatedAudioGroup: nil, isHLSPackage: false, title: title, request: request)
+        } catch is CancellationError {
+            if generation == request { teardown() }
+        } catch {
+            if generation == request { fail(.unplayable) }
+        }
+    }
+
+    private func install(asset: AVURLAsset, duration loadedDuration: Double, preferredAudio: AVMediaSelectionOption?,
+                         validatedAudioGroup: AVMediaSelectionGroup?, isHLSPackage: Bool, title playbackTitle: String,
+                         request: UUID) async throws {
+        try Task.checkCancellation()
+        guard generation == request else { return }
+        let audio: AVMediaSelectionGroup?
+        if let validatedAudioGroup { audio = validatedAudioGroup }
+        else { audio = try? await asset.loadMediaSelectionGroup(for: .audible) }
+        let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
+        try Task.checkCancellation()
+        guard generation == request else { return }
+        try PlaybackAudioSession.activate()
+        usesOfflinePackage = isHLSPackage
+        duration = loadedDuration; audioGroup = audio; subtitleGroup = subtitles
+        let item = AVPlayerItem(asset: asset)
+        if let audio, let preferredAudio { item.select(preferredAudio, in: audio) }
+        let created = AVPlayer(playerItem: item)
+        created.allowsExternalPlayback = true
+        player = created; observers.player = created
+        CarPlayPlaybackCoordinator.shared.attach(player: created, title: playbackTitle, owner: carPlayOwner,
+            onPlay: { [weak self] in self?.setPlayback(true) },
+            onPause: { [weak self] in self?.setPlayback(false) })
+        observers.observations.append(created.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] observed, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == request, self.player === observed else { return }
+                self.isExternalPlaybackActive = observed.isExternalPlaybackActive
+            }
+        })
+        seekController = OfflineSeekController(driver: AVPlayerOfflineSeekDriver(player: created)) { [weak self] result in
+            guard let self, self.generation == request else { return }
+            self.seeking = false
+            switch result {
+            case .completed(let actual):
+                self.position = OfflinePlaybackPolicy.seek(actual, duration: self.duration)
+                // A paused seek to EOF need not emit a play-to-end event.
+                // Derive the ending state from the actual native playhead.
+                if OfflinePlaybackPolicy.isAtEnd(actual, duration: self.duration) {
+                    self.finished = true; self.wantsPlayback = false; self.isPlaying = false
+                }
+            case .failed(let actual):
+                if let actual { self.position = OfflinePlaybackPolicy.seek(actual, duration: self.duration) }
+                self.seekMessage = "Couldn’t seek to that point. Try again."
+            }
+            self.capture(force: true)
+            if self.wantsPlayback { self.player?.playImmediately(atRate: self.rate) }
+            else { self.player?.pause() }
+            self.isBuffering = self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        }
+        if let audio { selectedAudioOption = item.currentMediaSelection.selectedMediaOption(in: audio) }
+        if let subtitles { selectedSubtitleOption = item.currentMediaSelection.selectedMediaOption(in: subtitles) }
+        observers.observations.append(item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == request else { return }
+                if observed.status == .readyToPlay { self.prepareToPlay(request: request) }
+                else if observed.status == .failed { self.fail(observed.error.map { OfflineVideoError.classify($0) } ?? .unplayable) }
+            }
+        })
+        observers.observations.append(created.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observed, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == request else { return }
+                self.isPlaying = observed.timeControlStatus == .playing
+                self.isBuffering = self.seeking || !self.isReady || observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                if self.isPlaying, observed.rate != self.rate { observed.rate = self.rate }
+                if observed.timeControlStatus == .paused { self.capture(force: true) }
+            }
+        })
+        observers.time = created.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == request else { return }; self.capture()
+            }
+        }
+        observers.notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == request, !self.seeking,
+                      let actual = self.player?.currentTime().seconds, actual.isFinite,
+                      actual >= self.duration - 0.5 else { return }
+                self.finished = true; self.wantsPlayback = false; self.isPlaying = false
+                self.position = self.duration; self.capture(force: true)
+                if let id = self.itemID { self.defaults.removeObject(forKey: self.storageKey(id)) }
+            }
+        })
+        observers.notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] notification in
+            let problem = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error).map { OfflineVideoError.classify($0) } ?? .unplayable
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == request else { return }; self.fail(problem)
+            }
+        })
+        if itemID == nil {
+            observers.observations.append(item.observe(\.duration, options: [.initial, .new]) { [weak self] observed, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == request, observed.status == .readyToPlay else { return }
+                    self.prepareToPlay(request: request)
+                }
+            })
+        }
+    }
+
+    var awaitingStart: Bool { !isReady || wantsPlayback }
+
+    func selectQuality(height: Int) {
+        guard itemID == nil else { return }
+        player?.currentItem?.preferredMaximumResolution = height > 0
+            ? CGSize(width: CGFloat(height) * 2.4, height: CGFloat(height)) : .zero
+    }
+
     private func prepareToPlay(request: UUID) {
         guard !restored, generation == request, let player else { return }
+        if duration <= 0, let seconds = player.currentItem?.duration.seconds, seconds.isFinite {
+            duration = seconds
+        }
+        guard duration > 0 else { return }
+        resumePoint = OfflinePlaybackPolicy.resume(resumePoint, duration: duration)
         restored = true; isReady = true
         if resumePoint > 0 { seek(to: resumePoint) }
         else {
@@ -277,12 +330,12 @@ final class OfflinePlaybackModel: ObservableObject {
     }
 
     private func capture(force: Bool = false) {
-        guard restored, !seeking, let player, let id = itemID, duration.isFinite, duration > 0 else { return }
+        guard restored, !seeking, let player, duration.isFinite, duration > 0 else { return }
         let raw = finished ? duration : player.currentTime().seconds
         guard raw.isFinite, raw >= 0 else { return }
         position = OfflinePlaybackPolicy.seek(raw, duration: duration)
         let now = ProcessInfo.processInfo.systemUptime
-        if abs(position - localSavedPosition) >= 1, now - localSavedAt >= (force ? 1 : 5) {
+        if let id = itemID, abs(position - localSavedPosition) >= 1, now - localSavedAt >= (force ? 1 : 5) {
             if position >= duration * 0.95 { defaults.removeObject(forKey: storageKey(id)) }
             else { defaults.set(["position": position, "duration": duration], forKey: storageKey(id)) }
             localSavedAt = now; localSavedPosition = position

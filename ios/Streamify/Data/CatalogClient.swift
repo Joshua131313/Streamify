@@ -51,6 +51,15 @@ struct TMDBClient {
                          page: max(1, json.integer("page")), totalPages: min(500, max(1, json.integer("total_pages"))))
     }
 
+    func seriesIMDbID(id: Int) async throws -> String {
+        let json = try await request(path: "tv/\(id)/external_ids")
+        let imdb = json.string("imdb_id")
+        guard json.integer("id") == id, !imdb.isEmpty else {
+            throw CatalogError.invalidResponse
+        }
+        return imdb
+    }
+
     func details(_ media: MediaItem) async throws -> MediaDetails {
         if media.kind == .anime { return try await AnimeCatalogClient.shared.details(id: media.id) }
         let json = try await request(path: "\(media.kind.rawValue)/\(media.id)",

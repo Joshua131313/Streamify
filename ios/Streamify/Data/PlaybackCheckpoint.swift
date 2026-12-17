@@ -76,12 +76,13 @@ enum PlaybackProgressScript {
           function emit(v,force){
             if(!valid(v)||!restored.has(v)||(!force&&Date.now()-last<1000))return;
             var p=v.ended?v.duration:v.currentTime;if(!Number.isFinite(p))return;last=Date.now();
-            try{window.webkit.messageHandlers.streamifyProgress.postMessage({token:token,position:p,duration:v.duration,force:!!force});}catch(e){}
+            try{window.webkit.messageHandlers.streamifyProgress.postMessage({token:token,position:p,duration:v.duration,force:!!force,playing:!v.paused&&!v.ended&&v.readyState>=3});}catch(e){}
           }
           function bind(){document.querySelectorAll('video').forEach(function(v){
             if(bound.has(v))return;bound.add(v);
             ['loadedmetadata','canplay'].forEach(function(e){v.addEventListener(e,function(){restore(v);});});
             v.addEventListener('timeupdate',function(){restore(v);if(!v.paused)emit(v,false);});
+            ['play','playing','waiting','stalled'].forEach(function(e){v.addEventListener(e,function(){emit(v,true);});});
             ['pause','ended','seeked'].forEach(function(e){v.addEventListener(e,function(){emit(v,e!=='seeked');});});
             restore(v);
           });}

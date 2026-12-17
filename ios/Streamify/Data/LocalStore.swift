@@ -208,6 +208,13 @@ final class SettingsStore: ObservableObject {
         }
     }
     private var sportsServerKey: String { (profileKey ?? "streamify.ios.preferences") + ".sportsServer.v1" }
+    func catalogPlaybackPreference(_ name: String) -> String? {
+        defaults.string(forKey: (profileKey ?? "streamify.ios.preferences") + ".catalogPlayback." + name)
+    }
+    func setCatalogPlaybackPreference(_ value: String, for name: String) {
+        guard storageEnabled else { return }
+        defaults.set(value, forKey: (profileKey ?? "streamify.ios.preferences") + ".catalogPlayback." + name)
+    }
     private struct Preferences: Codable { let appearance: String; let serverID: String; var liveTeamAlerts: Bool? = nil }
 
     var client: TMDBClient { TMDBClient(token: tmdbToken) }

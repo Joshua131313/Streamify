@@ -102,9 +102,14 @@ final class OfflineSeekPreviewModel: ObservableObject {
         show(asset: asset, ownsAsset: false, seconds: seconds, duration: duration)
     }
 
-    private func show(asset: AVURLAsset, ownsAsset: Bool, seconds: Double, duration: Double) {
+    func showOnline(asset: AVURLAsset, source: StreamifyPlayerAPI.Source, seconds: Double, duration: Double) {
+        guard asset.url == source.url else { hide(); return }
+        show(asset: asset, ownsAsset: false, seconds: seconds, duration: duration, online: true)
+    }
+
+    private func show(asset: AVURLAsset, ownsAsset: Bool, seconds: Double, duration: Double, online: Bool = false) {
         let url = asset.url
-        guard url.isFileURL, let second = OfflineSeekPreviewMath.second(position: seconds, duration: duration) else { hide(); return }
+        guard url.isFileURL || online, let second = OfflineSeekPreviewMath.second(position: seconds, duration: duration) else { hide(); return }
         if source != url {
             close(); source = url
             resources.asset = asset; resources.ownsAsset = ownsAsset
@@ -146,6 +151,9 @@ final class OfflineSeekPreviewModel: ObservableObject {
         let generator = resources.generator, decoder = resources.packageDecoder
         let package = asset.url.pathExtension.lowercased() == "movpkg"
         worker = Task { @MainActor [weak self] in
+            if !asset.url.isFileURL {
+                do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            }
             while !Task.isCancelled {
                 guard let self, self.generation == request, let second = self.pending else { break }
                 self.pending = nil; self.decoding = second
@@ -194,12 +202,13 @@ struct OfflineSeekPreviewBubble: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                Color.black
+                if model.image != nil { Color.black }
                 if let image = model.image { Image(uiImage: image).resizable().scaledToFit().padding(2) }
             }
             .frame(width: OfflineSeekPreviewMath.imageSize.width, height: OfflineSeekPreviewMath.imageSize.height)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .circular))
             .overlay { RoundedRectangle(cornerRadius: 6, style: .circular).strokeBorder(.black, lineWidth: 2) }
+            .opacity(model.image == nil ? 0 : 1)
             Text(OfflineSeekPreviewMath.timestamp(model.seconds))
                 .font(.system(size: 12)).foregroundStyle(.white)
                 .frame(width: OfflineSeekPreviewMath.size.width, height: OfflineSeekPreviewMath.timestampHeight)
