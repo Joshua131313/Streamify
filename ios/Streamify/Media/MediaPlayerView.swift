@@ -75,14 +75,12 @@ struct MediaPlayerView: View {
     private var loadID: String { "\(requestID):\(firstProviderIndex)" }
 
     private func setMode(_ newMode: CatalogPlayerMode) {
-        guard newMode != mode else {
-            if newMode == .streamify && current?.native == nil { reload += 1 }
-            return
-        }
         if newMode == .streamify, !CatalogPlayerMode.providers.contains(activeServer?.id ?? "") {
             let last = settings.catalogPlaybackPreference("lastNative") ?? "framex"
-            serverID = CatalogPlayerMode.providers.contains(last) ? last : "framex"
-            settings.setCatalogPlaybackPreference(serverID, for: "provider")
+            chooseProvider(CatalogPlayerMode.providers.contains(last) ? last : "framex")
+        } else if newMode == mode && newMode == .streamify && current?.native == nil {
+            // Retry from the first supported provider after an automatic fallback.
+            reload += 1
         }
         selectedMode = newMode
         settings.setCatalogPlaybackPreference(newMode.rawValue, for: "mode")
@@ -95,6 +93,11 @@ struct MediaPlayerView: View {
             return (following.number, 1)
         }
         return nil
+    }
+
+    private var displayedMode: CatalogPlayerMode {
+        if current != nil && current?.native == nil { return .original }
+        return mode
     }
 
     private var chromeHeader: some View {
@@ -211,12 +214,12 @@ struct MediaPlayerView: View {
                         Menu {
                             ForEach(CatalogPlayerMode.allCases, id: \.self) { choice in
                                 Button { setMode(choice) } label: {
-                                    if (current != nil && current?.native == nil ? CatalogPlayerMode.original : mode) == choice { Label(choice.title, systemImage: "checkmark") }
+                                    if displayedMode == choice { Label(choice.title, systemImage: "checkmark") }
                                     else { Text(choice.title) }
                                 }
                             }
                         } label: {
-                            Label(current != nil && current?.native == nil ? "Original player" : mode.title, systemImage: "play.rectangle")
+                            Label(displayedMode.title, systemImage: "play.rectangle")
                                 .lineLimit(1).padding(.horizontal, 12).frame(minHeight: 44).streamifyControlSurface()
                         }.buttonStyle(HapticPlainButtonStyle()).accessibilityIdentifier("catalog-player-mode")
                     }
@@ -331,6 +334,7 @@ struct MediaPlayerView: View {
     private func providerOption(_ source: MediaServer) -> some View {
         Button {
             chooseProvider(source.id)
+            if !CatalogPlayerMode.providers.contains(source.id) { setMode(.original) }
         } label: {
             if (current?.nativeProvider ?? activeServer?.id) == source.id { Label(source.label, systemImage: "checkmark") }
             else { Text(source.label) }

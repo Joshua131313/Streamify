@@ -12,6 +12,8 @@ struct CatalogDownloadDescriptor: Codable, Sendable {
     let season: Int
     let episode: Int
     let episodeTitle: String?
+    var isEpisode: Bool { kind == MediaKind.tv.rawValue || kind == MediaKind.anime.rawValue }
+    var episodeLabel: String { kind == MediaKind.anime.rawValue ? "Episode \(episode)" : "S\(season) E\(episode)" }
     var media: MediaItem? {
         guard id > 0, let kind = MediaKind(rawValue: kind), kind != .anime else { return nil }
         return MediaItem(id: id, kind: kind, title: title)

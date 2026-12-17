@@ -36,7 +36,7 @@ jobs:
         run: |
           DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone")))')
           xcrun simctl boot "$DEVICE_ID" || true
-          xcrun simctl bootstatus "$DEVICE_ID" -b
+          # xcodebuild will wait for the booted simulator before test execution.
           mkdir -p ios/build/hls-research
           RESEARCH_TESTS=(-only-testing:HLSResearchTests/VixSrcNativeHLSDiagnosticsTests)
           if [ "$RESEARCH_SCOPE" = player-download-repair ] || [ "$RESEARCH_SCOPE" = native-offline-research ] || [ "$RESEARCH_SCOPE" = hls-delivery-recheck ]; then RESEARCH_TESTS=(-only-testing:HLSResearchTests/NativeOfflineHLSLifecycleTests -only-testing:HLSResearchTests/VixSrcProductionResolverDiagnosticsTests -only-testing:HLSResearchTests/HLSOwnedPackageReferenceTests); fi
@@ -77,7 +77,7 @@ jobs:
         run: |
           DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone")))')
           xcrun simctl boot "$DEVICE_ID" || true
-          xcrun simctl bootstatus "$DEVICE_ID" -b
+          # xcodebuild will wait for the booted simulator before test execution.
           mkdir -p ios/build/codec-diagnostics
           set -o pipefail
           xcodebuild test -project ios/StreamifyCodecDiagnostics.xcodeproj -scheme StreamifyCodecDiagnostics -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath ios/build/CodecDiagnostics CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY='-' -parallel-testing-enabled NO -resultBundlePath ios/build/CodecDiagnostics.xcresult | tee ios/build/codec-diagnostics/native.log
@@ -129,7 +129,7 @@ jobs:
           if ! xcrun simctl list devices booted --json | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(x["udid"] == sys.argv[1] for devices in d["devices"].values() for x in devices) else 1)' "$DEVICE_ID"; then
             xcrun simctl boot "$DEVICE_ID"
           fi
-          xcrun simctl bootstatus "$DEVICE_ID" -b
+          # xcodebuild will wait for the booted simulator before test execution.
       - name: Build all test targets and verify assigned screens
         env:
           TEST_SUITE: ${{ matrix.suite }}

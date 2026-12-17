@@ -16,6 +16,8 @@ struct StreamifyVideoPlayer: View {
     @Binding private var advanceCancelled: Bool
     @EnvironmentObject private var settings: SettingsStore
     @State private var started = false
+    @State private var rendered = false
+    @State private var watchingCredits = false
     @State private var qualities: [Int] = []
     @State private var quality = 0
     @State private var segments: StreamifyPlayerAPI.Segments?
@@ -84,26 +86,43 @@ struct StreamifyVideoPlayer: View {
     }
 
     @ViewBuilder private func episodePrompt(size: CGSize) -> some View {
-        if let online, model.isReady, !locked, !scrubbing, !finishedDismissed, model.error == nil, !(model.finished && advanceCancelled) {
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    if offerNext, let next = online.onNext {
+        let hidden = locked || scrubbing || finishedDismissed || (model.finished && advanceCancelled)
+        if let online, model.isReady, !watchingCredits, model.error == nil {
+            VStack(alignment: .trailing, spacing: 4) {
+                if offerNext, let next = online.onNext {
+                    if !model.finished { attribution }
+                    HStack(spacing: 8) {
+                        if !model.finished {
+                            Button("Watch credits") {
+                                advanceCancelled = true
+                                watchingCredits = true
+                            }
+                            .font(.subheadline.weight(.semibold)).padding(.horizontal, 12)
+                            .frame(minHeight: 46).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                            .accessibilityIdentifier("catalog-watch-credits")
+                        }
                         EpisodeAdvanceButton(running: canAdvance, cancelled: $advanceCancelled, action: next)
-                    } else if let end = segments?.introEnd(at: model.position, duration: model.duration) {
-                        Button { model.seek(to: end) } label: {
-                            Label("Skip intro", systemImage: "forward.fill")
-                                .font(.subheadline.weight(.semibold)).foregroundStyle(.black)
-                                .padding(.horizontal, 16).frame(minHeight: 46)
-                                .background(.white, in: RoundedRectangle(cornerRadius: 12))
-                        }.accessibilityIdentifier("catalog-skip-intro")
                     }
+                } else if let end = segments?.introEnd(at: model.position, duration: model.duration) {
+                    attribution
+                    Button { model.seek(to: end) } label: {
+                        Label("Skip intro", systemImage: "forward.fill")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.black)
+                            .padding(.horizontal, 16).frame(minHeight: 46)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                    }.accessibilityIdentifier("catalog-skip-intro")
                 }
             }
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .opacity(hidden ? 0 : 1).allowsHitTesting(!hidden).accessibilityHidden(hidden)
             .padding(.bottom, controlsVisible ? 108 : 20)
-            .padding(.trailing, controlsVisible && size.width > 600 ? 70 : 18)
+            .padding(.horizontal, controlsVisible && size.width > 600 ? 70 : 14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         }
+    }
+
+    private var attribution: some View {
+        Text("IntroDB").font(.caption2).padding(4).background(.black.opacity(0.55), in: Capsule())
     }
 
     private var episodes: [DownloadItem] {
@@ -124,7 +143,8 @@ struct StreamifyVideoPlayer: View {
         GeometryReader { geometry in
             ZStack {
                 Color.black.ignoresSafeArea()
-                OfflineVideoSurface(player: model.player, fill: fillPicture, pictureInPicture: pictureInPicture)
+                OfflineVideoSurface(player: model.player, fill: fillPicture, pictureInPicture: pictureInPicture,
+                                    onFirstFrame: online == nil ? nil : { rendered = true })
                     .ignoresSafeArea().accessibilityHidden(true)
                 videoInteractions(size: geometry.size)
                 playbackAvailability(size: geometry.size)
@@ -145,7 +165,7 @@ struct StreamifyVideoPlayer: View {
                 .onEnded { _ in finishEdgeDrag() })
             .gesture(SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture(count: 1)).onEnded { value in
                 if locked { revealUnlock(); return }
-                if online != nil { advanceCancelled = true }
+                if offerNext { advanceCancelled = true }
                 switch value {
                 case .first(let tap): skip(tap.location.x < size.width / 2 ? -10 : 10)
                 case .second:
@@ -336,6 +356,11 @@ struct StreamifyVideoPlayer: View {
                 }
                 fetchingTrack = false
             }
+            .onChange(of: model.isPlaying && (rendered || model.isExternalPlaybackActive)) { _, verified in
+                guard let online, verified, !started else { return }
+                started = true
+                online.onStarted()
+            }
             .onChange(of: online?.episodesOpen) { _, open in if open == false { showControls() } }
     }
 
@@ -352,15 +377,11 @@ struct StreamifyVideoPlayer: View {
             applyBackgroundPlaybackPolicy()
         }
         .onChange(of: model.isPlaying) { _, playing in
-            if playing && !started {
-                started = true
-                online?.onStarted()
-            }
             if playing { if controlsVisible { scheduleHide() } }
             else { showControls() }
         }
         .onChange(of: model.finished) { _, finished in
-            if !finished { finishedDismissed = false }
+            if !finished { finishedDismissed = false; watchingCredits = false }
             else { showControls() }
         }
         .onChange(of: model.isBuffering) { _, buffering in
@@ -410,7 +431,8 @@ struct StreamifyVideoPlayer: View {
     private var presentedPlayer: some View {
         observedPlayer
         .sheet(item: $panel, onDismiss: showControls) { selected in
-            panelContent(selected).preferredColorScheme(.dark).presentationDetents([.medium, .large])
+            panelContent(selected).preferredColorScheme(.dark)
+                .presentationDetents(selected == .sources ? [.large] : [.medium, .large])
         }
         .sheet(isPresented: $showRecoveryDownload) {
             if let catalog = current?.catalog, let media = catalog.media {
@@ -471,7 +493,7 @@ struct StreamifyVideoPlayer: View {
                     model.togglePlayback(); showControls()
                 }
                 OfflineSkipControl(forward: true, feedback: forwardFeedback, reduceMotion: reduceMotion || voiceOver) { skip(10) }
-            }.disabled(!model.isReady).opacity(!model.isReady || model.isBuffering ? 0 : 1)
+            }.disabled(!model.isReady).opacity(online != nil && (!model.isReady || model.isBuffering) ? 0 : (model.isReady ? 1 : 0.5))
         }
     }
 
@@ -590,7 +612,7 @@ struct StreamifyVideoPlayer: View {
                   systemImage: "slider.horizontal.3").frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("Source and quality")
-        .accessibilityValue(playback.providerLabel)
+        .accessibilityValue(started ? playback.providerLabel : "Loading")
         .accessibilityIdentifier("catalog-sources")
         if playback.media.kind == .tv {
             Button { hideTask?.cancel(); playback.onEpisodes() } label: {
@@ -882,22 +904,39 @@ private enum OfflinePlayerPanel: String, Identifiable {
 private final class OfflinePlayerLayerView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    var displayObservation: NSKeyValueObservation?
 }
 
 private struct OfflineVideoSurface: UIViewRepresentable {
     let player: AVPlayer?
     let fill: Bool
     let pictureInPicture: OfflinePictureInPicture
+    let onFirstFrame: (() -> Void)?
     func makeUIView(context: Context) -> OfflinePlayerLayerView {
         let view = OfflinePlayerLayerView(); view.backgroundColor = .black; return view
     }
     func updateUIView(_ view: OfflinePlayerLayerView, context: Context) {
-        if view.playerLayer.player !== player { view.playerLayer.player = player }
+        if view.playerLayer.player !== player {
+            view.displayObservation = nil
+            view.playerLayer.player = player
+            if let player, let onFirstFrame {
+                view.displayObservation = view.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak view, weak player] _, _ in
+                    DispatchQueue.main.async {
+                        guard let view, let player, view.playerLayer.player === player, view.playerLayer.isReadyForDisplay else { return }
+                        view.displayObservation = nil
+                        onFirstFrame()
+                    }
+                }
+            }
+        }
         let gravity: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
         if view.playerLayer.videoGravity != gravity { view.playerLayer.videoGravity = gravity }
         DispatchQueue.main.async { pictureInPicture.attach(view.playerLayer) }
     }
-    static func dismantleUIView(_ view: OfflinePlayerLayerView, coordinator: ()) { view.playerLayer.player = nil }
+    static func dismantleUIView(_ view: OfflinePlayerLayerView, coordinator: ()) {
+        view.displayObservation = nil
+        view.playerLayer.player = nil
+    }
 }
 
 @MainActor

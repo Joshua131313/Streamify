@@ -63,12 +63,13 @@ final class StreamifyPlayerAPITests: XCTestCase {
         let bad: [Any] = [NSNull(), "unknown",
                           ["url": "/api/player/media?token=track.sig", "label": "X\nY", "language": "fr"],
                           ["url": "/api/player/media?token=track.sig", "label": "French", "language": "French"]]
-        let source = try source(["subtitles": bad + [tracks[0]] + tracks])
-        XCTAssertEqual(source.subtitles.count, 32)
-        XCTAssertEqual(source.subtitles.first?.language, "en-us")
-        XCTAssertEqual(source.subtitles.first?.isDefault, true)
-        XCTAssertEqual(source.subtitles.last?.label, "English 31")
-        let forced = try XCTUnwrap(source.subtitles.first(where: \.isForced))
+        let payload: [Any] = bad + [tracks[0]] + tracks
+        let parsed = try source(["subtitles": payload])
+        XCTAssertEqual(parsed.subtitles.count, 32)
+        XCTAssertEqual(parsed.subtitles.first?.language, "en-us")
+        XCTAssertEqual(parsed.subtitles.first?.isDefault, true)
+        XCTAssertEqual(parsed.subtitles.last?.label, "English 31")
+        let forced = try XCTUnwrap(parsed.subtitles.first(where: \.isForced))
         XCTAssertFalse(forced.isDefault)
     }
 

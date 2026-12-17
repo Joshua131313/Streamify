@@ -124,6 +124,10 @@ final class MediaWatchFlowTests: XCTestCase {
         watch.tap()
         let play = app.buttons["offline-play-pause"]
         XCTAssertTrue(wait { play.exists && play.isEnabled && play.label == "Pause" })
+        XCTAssertTrue(wait {
+            let provider = self.app.buttons["catalog-sources"].value as? String
+            return provider == "FrameX" || provider == "StreamEx"
+        }, "A native stream needs a decoded video frame, not audio alone.")
         XCTAssertFalse(app.buttons["Reload player"].exists)
         XCTAssertFalse(app.webViews.staticTexts["Streamify preview player"].exists)
         assertTransportLayout()
@@ -154,7 +158,10 @@ final class MediaWatchFlowTests: XCTestCase {
         let play = app.buttons["offline-play-pause"]
         play.tap()
         XCTAssertTrue(wait { play.label == "Play" })
-        app.sliders["offline-progress"].adjust(toNormalizedSliderPosition: 0.4)
+        let remaining = app.staticTexts["offline-remaining"]
+        let beforeSkip = remaining.label
+        app.buttons["offline-forward-10"].tap()
+        XCTAssertTrue(wait { remaining.label != beforeSkip })
         app.buttons["offline-speed"].tap()
         let rate = app.buttons["offline-rate-1.5"]
         XCTAssertTrue(rate.waitForExistence(timeout: 5))
@@ -203,6 +210,36 @@ final class MediaWatchFlowTests: XCTestCase {
         capture("Native series landscape")
         app.buttons["offline-close"].tap()
         XCTAssertTrue(app.buttons["close-media-details"].waitForExistence(timeout: 5))
+    }
+
+    func testNativeSwitchCarriesPositionButNextStartsFresh() {
+        startNative("tv:43")
+        let play = app.buttons["offline-play-pause"]
+        let sources = app.buttons["catalog-sources"]
+        let slider = app.sliders["offline-progress"]
+        func elapsed() -> Int {
+            guard let value = slider.value as? String, let time = value.components(separatedBy: " of ").first else { return -1 }
+            let digits = time.split(separator: ":").compactMap { Int($0) }
+            guard digits.count >= 2 else { return -1 }
+            return digits.reduce(0) { $0 * 60 + $1 }
+        }
+        play.tap()
+        XCTAssertTrue(wait { play.label == "Play" })
+        let position = elapsed()
+        XCTAssertGreaterThanOrEqual(position, 300, "The seeded S1 E1 position must be restored.")
+        app.buttons["offline-forward-10"].tap()
+        XCTAssertTrue(wait { elapsed() >= position + 9 })
+        sources.tap()
+        let streamEx = app.buttons["catalog-source-streamex"]
+        XCTAssertTrue(streamEx.waitForExistence(timeout: 5))
+        streamEx.tap()
+        XCTAssertTrue(wait { sources.value as? String == "StreamEx" && play.label == "Pause" })
+        XCTAssertGreaterThanOrEqual(elapsed(), position + 9)
+        capture("Native second source resumes the exact episode")
+        app.buttons["catalog-next"].tap()
+        XCTAssertTrue(wait { self.app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'S1 E2'")).firstMatch.exists })
+        XCTAssertTrue(wait { play.label == "Pause" && (0..<30).contains(elapsed()) })
+        app.buttons["offline-close"].tap()
     }
 
     private func openDetail(_ key: String) {

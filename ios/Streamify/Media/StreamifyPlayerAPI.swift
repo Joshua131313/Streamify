@@ -183,7 +183,7 @@ enum StreamifyPlayerAPI {
 
         var range: Range<Double>? {
             guard startSec >= 0, endSec > startSec, endSec <= 86_400,
-                  (0.8...1).contains(confidence), validID.contains(submissionCount) else { return nil }
+                  (0.8...1).contains(confidence), StreamifyPlayerAPI.validID.contains(submissionCount) else { return nil }
             return startSec..<endSec
         }
     }

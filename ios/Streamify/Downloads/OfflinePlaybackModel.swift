@@ -243,8 +243,10 @@ final class OfflinePlaybackModel: ObservableObject {
 
     func selectQuality(height: Int) {
         guard itemID == nil else { return }
+        // The menu lists actual encoded heights. Avoid a width cap that
+        // would reject scope-ratio variants such as 1280 × 532.
         player?.currentItem?.preferredMaximumResolution = height > 0
-            ? CGSize(width: CGFloat(height) * 2.4, height: CGFloat(height)) : .zero
+            ? CGSize(width: 16_384, height: CGFloat(height)) : .zero
     }
 
     private func prepareToPlay(request: UUID) {
