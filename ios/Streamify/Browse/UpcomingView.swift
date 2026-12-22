@@ -42,7 +42,12 @@ final class UpcomingModel: ObservableObject {
             }
             canLoadMore = kinds.contains { (pages[$0] ?? 0) < (totals[$0] ?? 1) }
         } catch is CancellationError { }
-        catch { if generation == request && !Task.isCancelled { error = error.localizedDescription; canLoadMore = true } }
+        catch {
+            if generation == request && !Task.isCancelled {
+                self.error = error.localizedDescription
+                canLoadMore = true
+            }
+        }
     }
 
     static func interleaving(_ feeds: [[MediaItem]]) -> [MediaItem] {

@@ -163,6 +163,8 @@ jobs:
                 -only-testing:StreamifyTests/StreamifyPlayerAPITests
                 -only-testing:StreamifyTests/CatalogPlayerChromeTests
                 -only-testing:StreamifyTests/PlaybackCheckpointTests
+                -only-testing:StreamifyTests/CatalogReleasePolicyTests
+                -only-testing:StreamifyTests/UpcomingCatalogTests
                 -only-testing:StreamifyTests/OfflinePlaybackTests
                 -only-testing:StreamifyTests/OfflineSeekPreviewTests
                 -only-testing:StreamifyUITests/MediaWatchFlowTests
