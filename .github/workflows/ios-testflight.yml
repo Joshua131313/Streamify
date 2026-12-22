@@ -12,13 +12,14 @@ on:
         default: false
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ios-testflight
   cancel-in-progress: false
 jobs:
   archive:
     runs-on: macos-26-intel
-    timeout-minutes: 40
+    timeout-minutes: 110
     env:
       IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}
       IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
@@ -59,13 +60,45 @@ jobs:
           set -euo pipefail
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate --spec ios/.testflight-project.json
-          xcodebuild archive -project ios/Streamify.xcodeproj -scheme Streamify -configuration Release -destination 'generic/platform=iOS' -archivePath ios/build/Streamify.xcarchive CURRENT_PROJECT_VERSION="$IOS_BUILD_NUMBER"
+          for attempt in 1 2; do
+            if xcodebuild -resolvePackageDependencies -project ios/Streamify.xcodeproj -scheme Streamify -derivedDataPath ios/build/Distribution; then break; fi
+            if [ "$attempt" -eq 2 ]; then exit 1; fi
+            sleep 15
+          done
+          xcodebuild archive -project ios/Streamify.xcodeproj -derivedDataPath ios/build/Distribution -scheme Streamify -configuration Release -destination 'generic/platform=iOS' -archivePath ios/build/Streamify.xcarchive CURRENT_PROJECT_VERSION="$IOS_BUILD_NUMBER"
           xcodebuild -exportArchive -archivePath ios/build/Streamify.xcarchive -exportPath ios/build/export -exportOptionsPlist "$RUNNER_TEMP/streamify-testflight/ExportOptions.plist"
       - uses: actions/upload-artifact@v4
         with:
           name: Streamify-signed-iOS
           path: ios/build/export/*.ipa
           if-no-files-found: error
+      - name: Wait for iPhone and iPad checks
+        if: inputs.upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 75 * 60))
+          previous=''
+          result() {
+            local job_json
+            job_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30") || { echo waiting; return; }
+            jq -r --arg name "$2" --arg sha "$3" \
+              '[.jobs[] | select(.name == $name and .head_sha == $sha)] | .[0] | if .status == "completed" then (.conclusion // "waiting") else (.status // "waiting") end' <<< "$job_json"
+          }
+          while (( SECONDS < deadline )); do
+            phone=$(result 51143447332 'iPhone UI - catalog-player' acbdb594d30e80d759ffc71473594bf9769e897c)
+            tablet=$(result 51152896904 'iPhone UI - ipad-catalog-player' 0898b43a3120ba568b7a7e43a9c007bc7d4430fc)
+            state="iPhone: $phone; iPad: $tablet"
+            if [ "$state" != "$previous" ]; then echo "$state"; previous="$state"; fi
+            if [ "$phone" = success ] && [ "$tablet" = success ]; then exit 0; fi
+            case "$phone $tablet" in
+              *failure*|*cancelled*|*timed_out*|*action_required*) echo "::error::A required iOS check failed"; exit 1 ;;
+            esac
+            sleep 45
+          done
+          echo "::error::The iOS test checks did not both finish successfully in time"
+          exit 1
       - name: Upload to TestFlight
         if: inputs.upload
         env:
