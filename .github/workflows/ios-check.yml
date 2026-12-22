@@ -104,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [catalog-player]
+        suite: [catalog-player, ipad-catalog-player]
     steps:
       - uses: actions/checkout@v4
       - name: Generate Xcode project
@@ -171,6 +171,13 @@ jobs:
           case "$TEST_SUITE" in
             catalog-player|ipad-catalog-player)
               SELECTORS=(
+                -only-testing:StreamifyTests/StreamifyPlayerAPITests
+                -only-testing:StreamifyTests/CatalogPlayerChromeTests
+                -only-testing:StreamifyTests/PlaybackCheckpointTests
+                -only-testing:StreamifyTests/CatalogReleasePolicyTests
+                -only-testing:StreamifyTests/UpcomingCatalogTests
+                -only-testing:StreamifyTests/OfflinePlaybackTests
+                -only-testing:StreamifyTests/OfflineSeekPreviewTests
                 -only-testing:StreamifyUITests/OfflinePlayerFlowTests
                 -only-testing:StreamifyUITests/ControlInteractionFlowTests/testOnlinePlayerProviderModeAndSeasonPickerApply
               )
@@ -306,7 +313,14 @@ jobs:
                   -only-testing:StreamifyTests/OfflineSeekControllerTests
                   -only-testing:StreamifyTests/OfflinePlaybackTests
                   -only-testing:StreamifyTests/OfflineSeekPreviewTests
-                  -only-testing:StreamifyUITests/OfflinePlayerFlowTests/testCachedPosterAndActualLocalPlaybackControls
+                  -only-testing:StreamifyTests/StreamifyPlayerAPITests
+                -only-testing:StreamifyTests/CatalogPlayerChromeTests
+                -only-testing:StreamifyTests/PlaybackCheckpointTests
+                -only-testing:StreamifyTests/CatalogReleasePolicyTests
+                -only-testing:StreamifyTests/UpcomingCatalogTests
+                -only-testing:StreamifyTests/OfflinePlaybackTests
+                -only-testing:StreamifyTests/OfflineSeekPreviewTests
+                -only-testing:StreamifyUITests/OfflinePlayerFlowTests/testCachedPosterAndActualLocalPlaybackControls
                 )
                 ;;
             media-repair)
@@ -429,7 +443,14 @@ jobs:
                 SELECTORS=(
                   -only-testing:StreamifyTests/OfflineSeekPreviewTests
                   -only-testing:StreamifyUITests/NativeHLSDownloadFlowTests/testReal1080EnglishHLSDownloadPlaysPersistsRelaunchAndDeletesThroughEpisodeUI
-                  -only-testing:StreamifyUITests/OfflinePlayerFlowTests/testCachedPosterAndActualLocalPlaybackControls
+                  -only-testing:StreamifyTests/StreamifyPlayerAPITests
+                -only-testing:StreamifyTests/CatalogPlayerChromeTests
+                -only-testing:StreamifyTests/PlaybackCheckpointTests
+                -only-testing:StreamifyTests/CatalogReleasePolicyTests
+                -only-testing:StreamifyTests/UpcomingCatalogTests
+                -only-testing:StreamifyTests/OfflinePlaybackTests
+                -only-testing:StreamifyTests/OfflineSeekPreviewTests
+                -only-testing:StreamifyUITests/OfflinePlayerFlowTests/testCachedPosterAndActualLocalPlaybackControls
                 )
                 ;;
             glass-placement)

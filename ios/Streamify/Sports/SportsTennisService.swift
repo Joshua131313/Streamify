@@ -170,10 +170,15 @@ extension SportsService {
 
     func tennisCenter(_ game: SportsGame) async throws -> SportsGameCenter {
         let fresh = try await tennisGame(eventID: game.eventID, around: game.date)
-        let away = fresh.tennis?.awaySets ?? [], home = fresh.tennis?.homeSets ?? []
-        let scoring = (0..<max(away.count, home.count)).map { index in
-            SportsStatRow(id: String(index + 1), label: "Set \(index + 1)", away: away.indices.contains(index) ? away[index] : "—",
-                home: home.indices.contains(index) ? home[index] : "—", period: index + 1)
+        let awaySets: [String] = fresh.tennis?.awaySets ?? []
+        let homeSets: [String] = fresh.tennis?.homeSets ?? []
+        let setCount: Int = max(awaySets.count, homeSets.count)
+        let scoring: [SportsStatRow] = (0..<setCount).map { index -> SportsStatRow in
+            let period: Int = index + 1
+            let awayScore: String = awaySets.indices.contains(index) ? awaySets[index] : "—"
+            let homeScore: String = homeSets.indices.contains(index) ? homeSets[index] : "—"
+            return SportsStatRow(id: String(period), label: "Set \(period)", away: awayScore,
+                home: homeScore, period: period)
         }
         var history: [TennisHistorySet] = []
         if fresh.state != "pre", let address = fresh.tennis?.historyURL.flatMap(TennisLiveFeed.historyURL) {
