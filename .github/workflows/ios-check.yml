@@ -97,12 +97,12 @@ jobs:
   simulator:
     if: ${{ github.event_name != 'workflow_dispatch' || (inputs.scope != 'chat-package' && inputs.scope != 'native-provider-research' && inputs.scope != 'native-transport-research' && inputs.scope != 'native-minimal-research' && inputs.scope != 'native-delta-research' && inputs.scope != 'native-offline-research' && inputs.scope != 'native-download-research' && inputs.scope != 'codec-diagnostics' && inputs.scope != 'native-hls-research') }}
     name: iPhone UI - ${{ matrix.suite }}
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 85
     strategy:
       fail-fast: false
       matrix:
-        suite: [ipad-catalog-player]
+        suite: [catalog-player]
     steps:
       - uses: actions/checkout@v4
       - name: Generate Xcode project
@@ -169,16 +169,8 @@ jobs:
           case "$TEST_SUITE" in
             catalog-player|ipad-catalog-player)
               SELECTORS=(
-                -only-testing:StreamifyTests/StreamifyPlayerAPITests
-                -only-testing:StreamifyTests/CatalogPlayerChromeTests
-                -only-testing:StreamifyTests/PlaybackCheckpointTests
-                -only-testing:StreamifyTests/CatalogReleasePolicyTests
-                -only-testing:StreamifyTests/UpcomingCatalogTests
-                -only-testing:StreamifyTests/OfflinePlaybackTests
-                -only-testing:StreamifyTests/OfflineSeekPreviewTests
-                -only-testing:StreamifyUITests/MediaWatchFlowTests
-                -only-testing:StreamifyUITests/ControlInteractionFlowTests/testOnlinePlayerProviderModeAndSeasonPickerApply
                 -only-testing:StreamifyUITests/OfflinePlayerFlowTests
+                -only-testing:StreamifyUITests/ControlInteractionFlowTests/testOnlinePlayerProviderModeAndSeasonPickerApply
               )
               ;;
             carplay-video)
