@@ -34,7 +34,7 @@ jobs:
         env:
           RESEARCH_SCOPE: ${{ inputs.scope }}
         run: |
-          DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone")))')
+          DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for runtime, devices in d["devices"].items() for x in devices if x["name"].startswith("iPhone") and runtime.endswith("iOS-26-2")))')
           xcrun simctl boot "$DEVICE_ID" || true
           # xcodebuild will wait for the booted simulator before test execution.
           mkdir -p ios/build/hls-research
@@ -75,7 +75,7 @@ jobs:
           xcodegen generate --spec ios/codec-diagnostics.yml
       - name: Decode and play actual codec samples on iPhone simulator
         run: |
-          DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone")))')
+          DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for runtime, devices in d["devices"].items() for x in devices if x["name"].startswith("iPhone") and runtime.endswith("iOS-26-2")))')
           xcrun simctl boot "$DEVICE_ID" || true
           # xcodebuild will wait for the booted simulator before test execution.
           mkdir -p ios/build/codec-diagnostics
@@ -97,7 +97,9 @@ jobs:
   simulator:
     if: ${{ github.event_name != 'workflow_dispatch' || (inputs.scope != 'chat-package' && inputs.scope != 'native-provider-research' && inputs.scope != 'native-transport-research' && inputs.scope != 'native-minimal-research' && inputs.scope != 'native-delta-research' && inputs.scope != 'native-offline-research' && inputs.scope != 'native-download-research' && inputs.scope != 'codec-diagnostics' && inputs.scope != 'native-hls-research') }}
     name: iPhone UI - ${{ matrix.suite }}
-    runs-on: macos-26
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 85
     strategy:
       fail-fast: false
@@ -132,7 +134,7 @@ jobs:
             echo "Review model: $DEVICE_TYPE; runtime: $RUNTIME"
             DEVICE_ID=$(xcrun simctl create 'Streamify iPad Pro 12.9 review' "$DEVICE_TYPE" "$RUNTIME")
           else
-            DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone")))')
+            DEVICE_ID=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for runtime, devices in d["devices"].items() for x in devices if x["name"].startswith("iPhone") and runtime.endswith("iOS-26-2")))')
           fi
           echo "IOS_SIMULATOR_ID=$DEVICE_ID" >> "$GITHUB_ENV"
           if ! xcrun simctl list devices booted --json | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(x["udid"] == sys.argv[1] for devices in d["devices"].values() for x in devices) else 1)' "$DEVICE_ID"; then
