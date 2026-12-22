@@ -12,15 +12,15 @@ on:
         default: false
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ios-testflight
   cancel-in-progress: false
 jobs:
   archive:
     runs-on: macos-26-intel
-    timeout-minutes: 65
+    timeout-minutes: 110
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}
       IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
       IOS_WIDGET_BUNDLE_ID: ${{ vars.IOS_WIDGET_BUNDLE_ID }}
@@ -29,6 +29,34 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test signing validation
         run: python3 ios/scripts/testflight_signing_test.py
+      - name: Wait for iPhone and iPad checks
+        if: inputs.upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 75 * 60))
+          previous=''
+          result() {
+            local job_json
+            job_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30") || { echo waiting; return; }
+            jq -r --arg name "$2" --arg sha "$3" \
+              '[.jobs[] | select(.name == $name and .head_sha == $sha)] | .[0] | if .status == "completed" then (.conclusion // "waiting") else (.status // "waiting") end' <<< "$job_json"
+          }
+          while (( SECONDS < deadline )); do
+            phone=$(result 51176324348 'iPhone UI - catalog-player' 2820d31a425a1ed3e83c3f0834bc3afaa2ecd328)
+            tablet=$(result 51176324348 'iPhone UI - ipad-catalog-player' 2820d31a425a1ed3e83c3f0834bc3afaa2ecd328)
+            archive=$(result 51176329863 archive 2820d31a425a1ed3e83c3f0834bc3afaa2ecd328)
+            state="iPhone: $phone; iPad: $tablet; signed archive: $archive"
+            if [ "$state" != "$previous" ]; then echo "$state"; previous="$state"; fi
+            if [ "$phone" = success ] && [ "$tablet" = success ] && [ "$archive" = success ]; then exit 0; fi
+            case "$phone $tablet $archive" in
+              *failure*|*cancelled*|*timed_out*|*action_required*) echo "::error::A required iOS check failed"; exit 1 ;;
+            esac
+            sleep 45
+          done
+          echo "::error::The iOS test checks did not both finish successfully in time"
+          exit 1
       - name: Validate and prepare distribution signing
         env:
           IOS_UPLOAD: ${{ inputs.upload }}
@@ -40,33 +68,26 @@ jobs:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: python3 ios/scripts/testflight_signing.py prepare
-      - name: Install distribution certificate
-        env:
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-        run: |
-          set -euo pipefail
-          KEYCHAIN_PASSWORD=$(openssl rand -hex 24)
-          echo "::add-mask::$KEYCHAIN_PASSWORD"
-          KEYCHAIN="$RUNNER_TEMP/streamify-testflight/signing.keychain-db"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/streamify-testflight/signing.p12" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN" >/dev/null
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
-          python3 ios/scripts/testflight_signing.py verify-identity
-      - name: Generate and archive
-        run: |
-          set -euo pipefail
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          xcodegen generate --spec ios/.testflight-project.json
-          xcodebuild archive -project ios/Streamify.xcodeproj -scheme Streamify -configuration Release -destination 'generic/platform=iOS' -archivePath ios/build/Streamify.xcarchive CURRENT_PROJECT_VERSION="$IOS_BUILD_NUMBER"
-          xcodebuild -exportArchive -archivePath ios/build/Streamify.xcarchive -exportPath ios/build/export -exportOptionsPlist "$RUNNER_TEMP/streamify-testflight/ExportOptions.plist"
-      - uses: actions/upload-artifact@v4
+      - name: Download the verified signed build
+        if: inputs.upload
+        uses: actions/download-artifact@v4
         with:
           name: Streamify-signed-iOS
-          path: ios/build/export/*.ipa
-          if-no-files-found: error
+          run-id: 51176329863
+          github-token: ${{ github.token }}
+          path: ios/build/export
+      - name: Verify the build selected for upload
+        if: inputs.upload
+        run: |
+          test "$IOS_BUILD_NUMBER" = 199
+          test -s ios/build/export/Streamify.ipa
+          verify_dir=$(mktemp -d)
+          trap 'rm -rf "$verify_dir"' EXIT
+          ditto -x -k ios/build/export/Streamify.ipa "$verify_dir"
+          app="$verify_dir/Payload/Streamify.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.streamify.app
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$IOS_BUILD_NUMBER"
+          codesign --verify --deep --strict "$app"
       - name: Upload to TestFlight
         if: inputs.upload
         env:
