@@ -22,7 +22,7 @@ fun AnimeWatchChoices(store: LocalStore, watch: () -> Unit) {
                     }
                     DropdownMenu(expanded, { expanded = false }) {
                         animeServers.filter { it.id.endsWith("-$language") }.forEach { provider ->
-                            DropdownMenuItem(text = { Text(provider.label) }, onClick = {
+                            DropdownMenuItem(text = { Text(provider.label) }, onClick = hapticClick {
                                 store.animeServerId = provider.id; selected = provider.id; expanded = false; watch()
                             })
                         }

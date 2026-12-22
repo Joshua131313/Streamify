@@ -1,7 +1,23 @@
 package com.streamify.app.downloads
 
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+
 /** Local UTF-8 SRT/WebVTT cues. No network access or remote markup. */
 object OfflineSubtitles {
+    /** Bound the read before decoding text, including documents with no size metadata. */
+    fun read(input: InputStream): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            require(bytes.size() + count <= 2_000_000) { "Subtitle file must be smaller than 2 MB." }
+            bytes.write(buffer, 0, count)
+        }
+        return bytes.toByteArray()
+    }
+
     data class Cue(val start:Long,val end:Long,val text:String)
     fun parse(text:String):List<Cue> {
         require(text.length<=2_000_000) {"Subtitle file must be smaller than 2 MB."}

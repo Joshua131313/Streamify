@@ -85,6 +85,42 @@ class AccountIntegrationTest {
         assertEquals(setOf("12", "878"), repo.account.value.genres)
     }
 
+    @Test fun catalogCredentialIsAccountScopedAndRemoteClearStaysCleared() = runBlocking {
+        val guestKey = "guest-catalog-$testId"
+        withContext(Dispatchers.Main) { assertNull(repo.saveCatalogCredential(null, guestKey)) }
+        register()
+        val uid = auth.currentUser!!.uid
+        val document = db.collection("catalogCredentials").document(uid)
+        eventually { repo.catalogCredential.value.owner == uid && !repo.catalogCredential.value.loading }
+        assertEquals("", store.catalogOverride(uid))
+        assertFalse(document.get(Source.SERVER).await().exists())
+        withContext(Dispatchers.Main) { assertNull(repo.saveCatalogCredential(uid, " account-catalog-$testId ")) }
+        eventually { !repo.catalogCredential.value.pending && !repo.catalogCredential.value.loading }
+        assertEquals("account-catalog-$testId", document.get(Source.SERVER).await().getString("tmdbKey"))
+        document.set(mapOf("schemaVersion" to 1, "tmdbKey" to "other-device-$testId")).await()
+        eventually { store.catalogOverride(uid) == "other-device-$testId" }
+        document.set(mapOf("schemaVersion" to 1, "tmdbKey" to "")).await()
+        eventually { store.catalogOverride(uid).isEmpty() }
+        repo.signOut()
+        eventually { repo.catalogCredential.value.owner == null }
+        assertEquals(guestKey, store.catalogOverride(null))
+        repo.signInGoogle(googleToken("second-$testId"))
+        eventually { repo.catalogCredential.value.owner?.let { it != uid } == true && !repo.catalogCredential.value.loading }
+        val second = auth.currentUser!!.uid
+        assertEquals("", store.catalogOverride(second))
+        try {
+            document.get(Source.SERVER).await()
+            fail("Another account must not be able to read the catalog credential.")
+        } catch (error: com.google.firebase.firestore.FirebaseFirestoreException) {
+            assertEquals(com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED, error.code)
+        }
+        repo.signOut()
+        repo.signInGoogle(googleToken())
+        eventually { repo.catalogCredential.value.owner == uid && !repo.catalogCredential.value.loading }
+        assertEquals("", document.get(Source.SERVER).await().getString("tmdbKey"))
+        assertEquals("", store.catalogOverride(uid))
+    }
+
     @Test fun readsWebDocumentsAndWritesCompatibleMediaEpisodeTeamAndSearchData() = runBlocking {
         register()
         val root = db.collection("users").document(auth.currentUser!!.uid)

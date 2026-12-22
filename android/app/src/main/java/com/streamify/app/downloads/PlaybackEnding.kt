@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Dialog
 import android.graphics.Color
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.widget.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -22,11 +23,11 @@ fun Activity.playbackEnding(title:String,episode:Boolean,play:(()->Unit)?,replay
     var countdown=episode && play!=null
     var seconds=10
     fun start() {countdown=false;dialog.dismiss();play?.invoke()}
-    val watch=Button(this).apply {text=if(episode) "Next episode · 10s" else "Watch movie";setOnClickListener {start()}}
+    val watch=Button(this).apply {text=if(episode) "Next episode · 10s" else "Watch movie";setOnClickListener {performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);start()}}
     if(play!=null) body.addView(watch)
-    if(countdown) body.addView(Button(this).apply {text="Cancel autoplay";setOnClickListener {countdown=false;watch.text="Play next episode";visibility=android.view.View.GONE}})
-    body.addView(Button(this).apply {text="Watch again";setOnClickListener {dialog.dismiss();replay()}})
-    body.addView(Button(this).apply {text="Back";setOnClickListener {dialog.dismiss();finish()}})
+    if(countdown) body.addView(Button(this).apply {text="Cancel autoplay";setOnClickListener {performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);countdown=false;watch.text="Play next episode";visibility=android.view.View.GONE}})
+    body.addView(Button(this).apply {text="Watch again";setOnClickListener {performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);dialog.dismiss();replay()}})
+    body.addView(Button(this).apply {text="Back";setOnClickListener {performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);dialog.dismiss();finish()}})
     for(index in 0 until body.childCount) {
         (body.getChildAt(index) as? Button)?.apply {
             isAllCaps=false;textSize=16f;setTextColor(if(this===watch) Color.BLACK else Color.WHITE)

@@ -1,0 +1,4 @@
+<resources>
+    <color name="streamify_launch_background">#17141C</color>
+    <dimen name="streamify_launch_logo_size">80dp</dimen>
+</resources>

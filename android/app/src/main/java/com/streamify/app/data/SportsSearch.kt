@@ -14,8 +14,9 @@ fun sportsSearchMatches(query: String, vararg fields: String): Boolean {
 }
 
 fun Game.matchesSportsSearch(query: String) = sportsSearchMatches(query, home.name, home.abbreviation,
-    away.name, away.abbreviation, league.name, league.sport, venue, broadcasts,
-    if (live) "live" else if (state == "post") "final finished" else "upcoming scheduled")
+    away.name, away.abbreviation, league.name, league.searchLabel, league.sport, venue, broadcasts,
+    if (live) "live" else if (state == "post") "final finished" else "upcoming scheduled",
+    tennis?.tour?.title.orEmpty(), tennis?.tournamentName.orEmpty(), tennis?.discipline.orEmpty())
 
 /** Fetch schedules only for teams named by the query, rather than every team in a league. */
 fun searchScheduleTeams(query: String, teams: List<LeagueTeam>): List<LeagueTeam> {

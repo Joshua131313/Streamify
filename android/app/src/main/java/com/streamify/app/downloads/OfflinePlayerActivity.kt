@@ -20,6 +20,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.streamify.app.R
+import com.streamify.app.data.MediaType
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,10 +44,7 @@ class OfflinePlayerActivity : ComponentActivity() {
         subtitlePickerOpen=false;updatePip()
         if(uri!=null) lifecycleScope.launch {
             runCatching {withContext(Dispatchers.IO) {
-                val bytes=contentResolver.openInputStream(uri)?.use {input->
-                    val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);var count=input.read(buffer)
-                    while(count>=0) {require(out.size()+count<=2_000_000) {"Subtitle file must be smaller than 2 MB."};out.write(buffer,0,count);count=input.read(buffer)};out.toByteArray()
-                } ?: error("Could not open subtitle file.")
+                val bytes=contentResolver.openInputStream(uri)?.use(OfflineSubtitles::read) ?: error("Could not open subtitle file.")
                 val cues=OfflineSubtitles.parse(bytes.toString(Charsets.UTF_8))
                 val atomic=android.util.AtomicFile(DownloadStore.get(this@OfflinePlayerActivity).subtitleFile(key));var output:java.io.FileOutputStream?=null
                 try {output=atomic.startWrite();output.write(bytes);atomic.finishWrite(output)} catch(e:Exception) {atomic.failWrite(output);throw e}
@@ -62,16 +60,22 @@ class OfflinePlayerActivity : ComponentActivity() {
     private var episodeOverlay:EpisodeEndOverlay?=null
     private fun nextDownload():DownloadItem? {
         val store=DownloadStore.get(this);val item=store.get(key) ?: return null
-        return store.items.value.firstOrNull {it.id==item.id && it.season==item.season && it.episode==item.episode+1 && it.state=="complete" && store.file(it.key).isFile}
+        val series = item.seriesKey ?: return null
+        return store.items.value.firstOrNull {it.seriesKey==series && it.season==item.season && it.episode==item.episode+1 && it.state=="complete" && store.file(it.key).isFile}
     }
     private fun playDownload(item:DownloadItem) {startActivity(Intent(this,OfflinePlayerActivity::class.java).putExtra("key",item.key));finish()}
     private fun showEpisodes()=panel(true) {body,dialog ->
         val store=DownloadStore.get(this);val current=store.get(key)
         body.addView(actionLabel("Episodes") {})
         val list=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL}
-        store.items.value.filter {it.id==current?.id && it.season>0 && it.state=="complete" && store.file(it.key).isFile}
+        val series = current?.seriesKey
+        store.items.value.filter {series!=null && it.seriesKey==series && it.state=="complete" && store.file(it.key).isFile}
             .sortedWith(compareBy<DownloadItem> {it.season}.thenBy {it.episode}).forEach {item ->
-                list.addView(actionLabel("S${item.season} E${item.episode} · ${item.episodeTitle.ifBlank {item.title}}${if(item.key==key) " · Playing" else ""}") {dialog.dismiss();if(item.key!=key) playDownload(item)})
+                val episode = if (item.mediaType == MediaType.ANIME) item.subtitle else "S${item.season} E${item.episode}"
+                val label = if (item.mediaType == MediaType.ANIME) item.episodeTitle.takeUnless { it.isBlank() || it == episode }
+                    else item.episodeTitle.ifBlank { item.title }
+                val row = listOfNotNull(episode, label, "Playing".takeIf { item.key == key }).joinToString(" · ")
+                list.addView(actionLabel(row) {dialog.dismiss();if(item.key!=key) playDownload(item)})
             }
         body.addView(ScrollView(this).apply {addView(list)},LinearLayout.LayoutParams(-1,dp(180)))
     }
@@ -112,7 +116,10 @@ class OfflinePlayerActivity : ComponentActivity() {
     private lateinit var speedButton: TextView
     private var settingsDialog: android.app.Dialog?=null
     private val handler=Handler(Looper.getMainLooper())
-    private val hideControls=Runnable { if(::toolbar.isInitialized) toolbar.visibility=View.GONE; if(::transport.isInitialized) transport.visibility=View.GONE; if(::timeline.isInitialized) timeline.visibility=View.GONE;brightnessControl?.visibility=View.GONE;volumeControl?.visibility=View.GONE;seekPreview?.hidePreview() }
+    private fun hideControlsImmediately() { if(::toolbar.isInitialized) toolbar.visibility=View.GONE; if(::transport.isInitialized) transport.visibility=View.GONE; if(::timeline.isInitialized) timeline.visibility=View.GONE;brightnessControl?.visibility=View.GONE;volumeControl?.visibility=View.GONE;seekPreview?.hidePreview() }
+    private val hideControls=Runnable {
+        if(locked || isInPictureInPictureMode || (::video.isInitialized && playerChromeCanAutoHide(video.isPlaying,ended=completed,panelOpen=settingsOpen || scrubbing))) hideControlsImmediately()
+    }
     private var fillScreen=false
     private var sourceWidth=0
     private var sourceHeight=0
@@ -173,7 +180,7 @@ class OfflinePlayerActivity : ComponentActivity() {
     private val toggleAction="com.streamify.app.OFFLINE_TOGGLE"
     private val receiver=object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if(intent?.action==toggleAction && ::video.isInitialized) { if(video.isPlaying) video.pause() else video.start();resume=video.isPlaying;updatePip() }
+            if(intent?.action==toggleAction && ::video.isInitialized) { if(video.isPlaying) video.pause() else video.start();resume=video.isPlaying;updatePip();refreshControls();showControls() }
         }
     }
     private val update=object : Runnable { override fun run() { updatePip();refreshControls();handler.postDelayed(this,750) } }
@@ -192,7 +199,8 @@ class OfflinePlayerActivity : ComponentActivity() {
     }
     private fun showControls() {
         if(isInPictureInPictureMode || locked || suppressControls) return
-        toolbar.visibility=View.VISIBLE;transport.visibility=View.VISIBLE;timeline.visibility=View.VISIBLE;brightnessControl?.visibility=View.VISIBLE;volumeControl?.visibility=View.VISIBLE;handler.removeCallbacks(hideControls);if(!settingsOpen && video.isPlaying) handler.postDelayed(hideControls,4000)
+        toolbar.visibility=View.VISIBLE;transport.visibility=View.VISIBLE;timeline.visibility=View.VISIBLE;brightnessControl?.visibility=View.VISIBLE;volumeControl?.visibility=View.VISIBLE;handler.removeCallbacks(hideControls)
+        if(playerChromeCanAutoHide(video.isPlaying,ended=completed,panelOpen=settingsOpen || scrubbing,locked=locked)) handler.postDelayed(hideControls,3000)
     }
     private fun dp(value:Int)=(value*resources.displayMetrics.density).toInt()
     private fun icon(resource:Int,label:String,action:()->Unit)=ImageButton(this).apply {
@@ -208,6 +216,7 @@ class OfflinePlayerActivity : ComponentActivity() {
         playButton.setImageResource(if(video.isPlaying) R.drawable.pip_pause else R.drawable.pip_play)
         playButton.contentDescription=if(video.isPlaying) "Pause" else "Play"
         if(completed && video.isPlaying) completed=false
+        if(!video.isPlaying) handler.removeCallbacks(hideControls)
         val duration=video.duration.coerceAtLeast(0);val position=if(completed) duration else video.currentPosition.coerceAtLeast(0)
         episodeOverlay?.update(position/1000.0,duration/1000.0,completed,isInPictureInPictureMode || locked || settingsOpen,timeline.visibility==View.VISIBLE)
         if(!scrubbing) seek.progress=if(duration>0) (position.toLong()*1000/duration).toInt() else 0
@@ -325,7 +334,7 @@ class OfflinePlayerActivity : ComponentActivity() {
         video.contentDescription="Offline video surface"
         root.addView(video,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
 
-        video.setOnPreparedListener { prepared -> player=prepared;sourceWidth=prepared.videoWidth;sourceHeight=prepared.videoHeight;prepared.setOnVideoSizeChangedListener {_,w,h->sourceWidth=w;sourceHeight=h;video.requestLayout()};video.requestLayout();video.seekTo(prefs.getInt(key,0));if(resume) video.start();updatePip() }
+        video.setOnPreparedListener { prepared -> player=prepared;sourceWidth=prepared.videoWidth;sourceHeight=prepared.videoHeight;prepared.setOnVideoSizeChangedListener {_,w,h->sourceWidth=w;sourceHeight=h;video.requestLayout()};video.requestLayout();video.seekTo(prefs.getInt(key,0));if(resume) video.start();updatePip();showControls() }
         video.setOnCompletionListener { playbackFinished() }
         video.setOnErrorListener { _,_,_ -> Toast.makeText(this,"This downloaded file could not play.",Toast.LENGTH_LONG).show();finish();true }
         toolbar=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(8));background=android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(0xB3000000.toInt(),0x00000000)) }
@@ -416,8 +425,17 @@ class OfflinePlayerActivity : ComponentActivity() {
                 gestureBrightness=window.attributes.screenBrightness.takeIf {it>=0} ?: .5f
                 gestureVolume=audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);return true
             }
-            override fun onSingleTapConfirmed(e:android.view.MotionEvent):Boolean {if(toolbar.visibility==View.VISIBLE) hideControls.run() else showControls();return true}
+            override fun onSingleTapUp(e:android.view.MotionEvent):Boolean {
+                if(episodeOverlay?.cancelFromVideoTap()==true) {showControls();return true}
+                return false
+            }
+            override fun onSingleTapConfirmed(e:android.view.MotionEvent):Boolean {
+                if(episodeOverlay?.cancelFromVideoTap()==true) showControls()
+                else if(toolbar.visibility==View.VISIBLE) hideControlsImmediately() else showControls()
+                return true
+            }
             override fun onDoubleTap(e:android.view.MotionEvent):Boolean {
+                episodeOverlay?.cancelFromVideoTap()
                 val delta=if(e.rawX<root.width/2f) -10 else 10
                 suppressControls=true;skipBy(delta);suppressControls=false
                 val now=android.os.SystemClock.elapsedRealtime()
@@ -465,6 +483,6 @@ class OfflinePlayerActivity : ComponentActivity() {
     }
     override fun onPause() { if(::video.isInitialized) { resume=video.isPlaying;if(!completed) prefs.edit().putInt(key,video.currentPosition).apply() };super.onPause() }
     override fun onStop() { if(::video.isInitialized) video.pause();super.onStop() }
-    override fun onResume() { super.onResume();if(::video.isInitialized && resume) video.start() }
+    override fun onResume() { super.onResume();if(::video.isInitialized && resume) {video.start();showControls()} }
     override fun onDestroy() { episodeOverlay?.close();endingDialog?.dismiss();seekPreview?.close();settingsDialog?.dismiss();player=null;handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);if(::video.isInitialized) video.stopPlayback();super.onDestroy() }
 }

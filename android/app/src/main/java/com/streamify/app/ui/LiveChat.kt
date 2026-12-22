@@ -1,27 +1,55 @@
 package com.streamify.app.ui
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.material.icons.rounded.Reply
-import androidx.compose.material.icons.rounded.AddReaction
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddReaction
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PeopleOutline
+import androidx.compose.material.icons.rounded.Reply
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -29,19 +57,19 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.streamify.app.Destination
 import com.streamify.app.StreamifyViewModel
 import com.streamify.app.data.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 
 @Composable
 fun LiveChat(game: Game, vm: StreamifyViewModel) {
-    LiveChatRoom(chatRoomId(game), vm.accounts) { vm.navigate(Destination.Account) }
+    LiveChatRoom(chatRoomId(game), vm.accounts, displayTitle = "${game.away.abbreviation.ifBlank { game.away.name }} vs ${game.home.abbreviation.ifBlank { game.home.name }}") { vm.navigate(Destination.Account) }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** The existing room/auth lifecycle stays outside the presentational chat UI. */
 @Composable
-fun LiveChatRoom(room: String, accounts: AccountRepository, onSignIn: () -> Unit) {
-    val account by accounts.account.collectAsState()
+fun LiveChatRoom(room: String, accounts: AccountRepository, modifier: Modifier = Modifier, expanded: Boolean = false, focusComposer: Boolean = false, displayTitle: String? = null, onSignIn: () -> Unit) {
     var user by remember { mutableStateOf(accounts.auth.currentUser?.uid) }
     DisposableEffect(accounts.auth) {
         val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { user = it.currentUser?.uid }
@@ -50,119 +78,307 @@ fun LiveChatRoom(room: String, accounts: AccountRepository, onSignIn: () -> Unit
     }
     val repo = remember(accounts) { LiveChatRepository(accounts.auth, accounts.db) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val scope = rememberCoroutineScope()
     var state by remember(room) { mutableStateOf(ChatState()) }
     var retry by remember { mutableIntStateOf(0) }
-    var message by remember(room) { mutableStateOf("") }
+    LaunchedEffect(room, user, retry, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            state = state.copy(loading = state.messages.isEmpty(), error = null)
+            repo.messages(room).collect { update ->
+                state = if (update.error != null && update.messages.isEmpty()) update.copy(messages = state.messages) else update
+            }
+        }
+    }
+    key(room) {
+        LiveChatContent(displayTitle ?: room.replace("-", " vs "), state, user, modifier, expanded, focusComposer,
+            onRetry = { retry++ }, onSend = { id, text, reply -> repo.send(room, text, reply, id) },
+            senderName = accounts.auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: user?.let { "Guest ${it.takeLast(4)}" } ?: "Guest",
+            onReact = { id, emoji -> repo.react(room, id, emoji) })
+    }
+}
+
+/** Callback-only content lets local fixtures exercise every interaction without an account or network. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LiveChatContent(
+    title: String,
+    state: ChatState,
+    user: String?,
+    modifier: Modifier = Modifier,
+    expanded: Boolean = false,
+    focusComposer: Boolean = false,
+    onRetry: () -> Unit,
+    onSend: suspend (String, String, ChatMessage?) -> Unit,
+    onReact: suspend (String, String?) -> Unit,
+    senderName: String = "You"
+) {
+    val scope = rememberCoroutineScope()
+    val inputFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    var requestedInitialFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(focusComposer, windowFocused) {
+        if (focusComposer && windowFocused && !requestedInitialFocus) {
+            inputFocus.requestFocus()
+            keyboard?.show()
+            requestedInitialFocus = true
+        }
+    }
+    val focus = LocalFocusManager.current
+    val list = rememberLazyListState()
+    var message by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var reply by remember(room) { mutableStateOf<ChatMessage?>(null) }
-    val scroll = rememberScrollState()
-    LaunchedEffect(room, user, retry, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { repo.messages(room).collect { state = it } }
+    var reply by remember { mutableStateOf<ChatMessage?>(null) }
+    var highlighted by remember { mutableStateOf<String?>(null) }
+    var hasPositioned by remember { mutableStateOf(false) }
+    var outbox by remember { mutableStateOf<Map<String, ChatMessage>>(emptyMap()) }
+    var reactionIntents by remember { mutableStateOf<Map<String, ChatReactionIntent>>(emptyMap()) }
+    val reacting = remember { mutableSetOf<String>() }
+    val messages = visibleChatMessages(state.messages, outbox, reactionIntents, user)
+    LaunchedEffect(state.messages, outbox, reactionIntents, user) {
+        val known = state.messages.associateBy { it.id }
+        outbox = outbox.filter { (id, local) -> local.pending || known[id] == null || known[id]?.pending == true }
+        reactionIntents = reactionIntents.filter { (id, intent) ->
+            val confirmed = known[id]?.takeUnless { it.pending }
+            !intent.acknowledged || confirmed == null || confirmed.votes[user ?: "local-self"] != intent.emoji
+        }
     }
-    LaunchedEffect(state.messages.lastOrNull()?.id) { scroll.animateScrollTo(scroll.maxValue) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Surface(shape = CircleShape, color = Panel) {
-                Icon(Icons.Rounded.ChatBubbleOutline, null, Modifier.padding(12.dp).size(20.dp), tint = Muted)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("Game chat", style = MaterialTheme.typography.titleLarge)
-                Text("Join the conversation", color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            if (account.uid == null) SecondaryButton(onClick = onSignIn,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Sign in") }
+    fun sendPost(post: ChatMessage) {
+        if (sending) return
+        sending = true; error = null
+        outbox = outbox + (post.id to post.copy(pending = true, deliveryError = null))
+        scope.launch {
+            try {
+                val quote = post.reply?.let { ChatMessage(it.id, it.message, it.sender, "", 0) }
+                onSend(post.id, post.message, quote)
+                outbox = outbox + (post.id to post.copy(pending = false, deliveryError = null))
+            } catch (failure: Exception) {
+                coroutineContext.ensureActive()
+                outbox = outbox + (post.id to post.copy(pending = false, deliveryError = failure.localizedMessage ?: "Couldn’t send this message."))
+            } finally { sending = false }
         }
-        if (account.uid == null) Text("Chat as a guest. Sign in to use your profile name.", color = Muted, style = MaterialTheme.typography.bodySmall)
-        if (state.loading) Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(22.dp), color = Muted, strokeWidth = 2.dp)
+    }
+    val ink = MaterialTheme.colorScheme.onSurface
+    val secondary = ink.copy(alpha = .58f)
+    LaunchedEffect(messages.lastOrNull()?.id) {
+        if (messages.isNotEmpty()) {
+            val nearBottom = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= messages.lastIndex - 2 } ?: true
+            if (!hasPositioned || nearBottom || messages.last().uid == user) {
+                list.animateScrollToItem(messages.lastIndex)
+                hasPositioned = true
+            }
         }
-        state.error?.let { ErrorBanner(it) { retry++ } }
-        Surface(shape = RoundedCornerShape(20.dp), color = Panel.copy(alpha = .45f), border = BorderStroke(1.dp, Muted.copy(alpha = .12f))) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 340.dp).verticalScroll(scroll).padding(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            state.messages.forEach { item ->
-                val own = item.uid == user
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = if (own) Arrangement.End else Arrangement.Start) {
-                    Surface(Modifier.widthIn(max = 300.dp), shape = RoundedCornerShape(18.dp, 18.dp, if (own) 5.dp else 18.dp, if (own) 18.dp else 5.dp),
-                        color = if (own) MaterialTheme.colorScheme.onSurface.copy(alpha = .10f) else Panel) {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (own) "You" else item.sender, Modifier.weight(1f).clickable { message = message.trimEnd() + " @${item.handle()} " }, style = MaterialTheme.typography.labelSmall, color = Muted)
-                                if (item.sentAt > 0) Text(java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(item.sentAt)), style = MaterialTheme.typography.labelSmall, color = Muted)
-                            }
-                            item.reply?.let { quote -> Surface(color = Color.White.copy(alpha = .05f), shape = RoundedCornerShape(8.dp)) {
-                                Column(Modifier.fillMaxWidth().padding(8.dp)) {
-                                    Text("Reply to ${quote.sender}", style = MaterialTheme.typography.labelSmall, color = Muted)
-                                    Text(quote.message, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                                }
-                            } }
-                            Text(buildAnnotatedString {
-                                append(item.message)
-                                Regex("@[A-Za-z0-9_]+").findAll(item.message).forEach { match -> addStyle(SpanStyle(color = Color(0xFFA9C9FF), fontWeight = FontWeight.SemiBold), match.range.first, match.range.last + 1) }
-                            }, style = MaterialTheme.typography.bodyMedium)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                var choosing by remember(item.id) { mutableStateOf(false) }
-                                Box {
-                                    IconButton(onClick = { choosing = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.AddReaction, "React to message", Modifier.size(18.dp), tint = Muted) }
-                                    DropdownMenu(choosing, { choosing = false }) { chatReactions.forEach { emoji -> DropdownMenuItem(text = { Text(emoji) }, onClick = {
-                                        choosing = false
-                                        scope.launch { try { repo.react(room, item.id, emoji) } catch (failure: Exception) { coroutineContext.ensureActive(); error = failure.localizedMessage } }
-                                    }) } }
-                                }
-                                IconButton(onClick = { reply = item }, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.Reply, "Reply to message", Modifier.size(18.dp), tint = Muted) }
-                                item.votes.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
-                                    Surface(shape = RoundedCornerShape(12.dp), color = if (item.votes[user] == emoji) Color.White.copy(alpha = .18f) else Color.White.copy(alpha = .05f), onClick = {
-                                        scope.launch { try { repo.react(room, item.id, emoji) } catch (failure: Exception) { coroutineContext.ensureActive(); error = failure.localizedMessage } }
-                                    }) { Text("$emoji $count", Modifier.padding(horizontal = 6.dp, vertical = 8.dp), style = MaterialTheme.typography.labelSmall) }
-                                }
-                            }
+    }
+    fun react(item: ChatMessage, emoji: String) {
+        if (item.pending || item.deliveryError != null) return
+        error = null
+        val intent = reactionIntents[item.id]
+        val selected = if (intent != null) intent.emoji else item.votes[user ?: "local-self"]
+        val desired = if (selected == emoji) null else emoji
+        reactionIntents = reactionIntents + (item.id to ChatReactionIntent(java.util.UUID.randomUUID().toString(), desired))
+        if (!reacting.add(item.id)) return
+        scope.launch {
+            try {
+                while (true) {
+                    val intent = reactionIntents[item.id]?.takeUnless { it.acknowledged } ?: break
+                    try {
+                        onReact(item.id, intent.emoji)
+                        if (reactionIntents[item.id]?.revision == intent.revision) {
+                            reactionIntents = reactionIntents + (item.id to intent.copy(acknowledged = true)); break
+                        }
+                    } catch (failure: Exception) {
+                        coroutineContext.ensureActive()
+                        if (reactionIntents[item.id]?.revision == intent.revision) {
+                            reactionIntents = reactionIntents - item.id; error = failure.localizedMessage; break
                         }
                     }
                 }
+            } finally { reacting.remove(item.id) }
+        }
+    }
+    fun jumpTo(id: String) {
+        keyboard?.hide()
+        focus.clearFocus()
+        val index = messages.indexOfFirst { it.id == id }
+        if (index < 0) { error = "The original message is no longer in this conversation."; return }
+        scope.launch {
+            list.animateScrollToItem(index)
+            highlighted = id
+            delay(1400)
+            if (highlighted == id) highlighted = null
+        }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier)) {
+    // The presentation already has a close/title bar. In a short keyboard viewport,
+    // keep the composer and conversation available instead of repeating that header.
+    val compact = expanded && maxHeight < 240.dp
+    val singleLineViewport = expanded && maxHeight < 120.dp
+    Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+        if (!compact) Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("Live conversation", color = secondary, style = MaterialTheme.typography.labelSmall)
             }
-            if (!state.loading && state.error == null && state.messages.isEmpty()) {
-                Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Be the first to say hello", style = MaterialTheme.typography.titleSmall)
-                    Text("Share the moment with other fans.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("Public", style = MaterialTheme.typography.labelSmall, color = secondary)
+        }
+        state.error?.let { issue ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(ink.copy(alpha = .045f)).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(issue, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = secondary)
+                TextButton(onClick = hapticClick(onRetry)) { Text("Retry", color = ink) }
+            }
+        }
+        LazyColumn(state = list,
+            modifier = Modifier.fillMaxWidth().then(if (expanded) Modifier.weight(1f) else Modifier.heightIn(min = 180.dp, max = 360.dp)),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(messages, key = { it.id }) { item ->
+                ChatMessageRow(item, own = item.uid == user, user = user, highlighted = highlighted == item.id,
+                    onMention = { message = message.trimEnd() + " @${item.handle()} "; inputFocus.requestFocus(); keyboard?.show() },
+                    onReply = { reply = item; inputFocus.requestFocus(); keyboard?.show() }, onReact = { react(item, it) }, onQuote = ::jumpTo,
+                    onOpenActions = { focus.clearFocus(); keyboard?.hide() }, onRetrySend = { sendPost(item) })
+            }
+            if (messages.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(vertical = 34.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(shape = CircleShape, color = ink.copy(alpha = .05f)) {
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            if (state.loading) CircularProgressIndicator(Modifier.size(20.dp), color = secondary, strokeWidth = 2.dp)
+                            else Icon(Icons.Rounded.ChatBubbleOutline, null, Modifier.size(22.dp), tint = secondary)
+                        }
+                    }
+                    Text(if (state.loading) "Joining the conversation…" else if (state.error != null) "Chat is taking a moment" else "Start the conversation",
+                        style = MaterialTheme.typography.titleSmall, color = ink)
+                    Text(if (state.loading) "Messages will appear here." else if (state.error != null) "Your draft stays here while you retry." else "Say hello to other fans watching.",
+                        style = MaterialTheme.typography.bodySmall, color = secondary)
                 }
             }
         }
-        }
-        Surface(shape = RoundedCornerShape(20.dp), color = Panel.copy(alpha = .65f), border = BorderStroke(1.dp, Muted.copy(alpha = .12f))) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        reply?.let { quoted -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text("Replying to ${quoted.sender}", style = MaterialTheme.typography.labelSmall, color = Muted)
-                Text(quoted.message, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+        Surface(shape = RoundedCornerShape(22.dp), color = ink.copy(alpha = .035f), border = BorderStroke(1.dp, ink.copy(alpha = .12f))) {
+            Column(Modifier.padding(6.dp)) {
+                AnimatedVisibility(reply != null, enter = expandVertically(tween(180)) + fadeIn(tween(160)), exit = shrinkVertically(tween(180)) + fadeOut(tween(120))) {
+                    reply?.let { quoted ->
+                        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 2.dp, top = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ChatQuote(quoted.sender, quoted.message, Modifier.weight(1f), prefix = "Replying to ")
+                            IconButton(onClick = hapticClick { reply = null }, modifier = Modifier.size(40.dp)) { Icon(Icons.Rounded.Close, "Cancel reply", Modifier.size(18.dp), tint = secondary) }
+                        }
+                    }
+                }
+                val mention = Regex("(?:^|\\s)@([A-Za-z0-9_]*)$").find(message)
+                if (mention != null) {
+                    messages.distinctBy { it.uid }.filter { it.handle().startsWith(mention.groupValues[1], ignoreCase = true) }.take(4).forEach { person ->
+                        Text("@${person.handle()}", Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = hapticClick {
+                            message = message.substring(0, message.lastIndexOf('@')) + "@${person.handle()} "
+                        }).padding(horizontal = 12.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BasicTextField(message, { message = it.take(1000) },
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 12.dp).focusRequester(inputFocus).semantics { contentDescription = "Message" },
+                        maxLines = if (singleLineViewport) 1 else if (compact) 2 else 4, textStyle = MaterialTheme.typography.bodyMedium.copy(color = ink), cursorBrush = SolidColor(ink),
+                        decorationBox = { input -> Box { if (message.isEmpty()) Text("Message the fans…", color = secondary, style = MaterialTheme.typography.bodyMedium); input() } })
+                    FilledIconButton(onClick = hapticClick {
+                        if (!sending && message.isNotBlank()) {
+                            val submittedText = message.trim()
+                            val submittedReply = reply
+                            val post = ChatMessage(java.util.UUID.randomUUID().toString(), submittedText, senderName, user ?: "local-self", System.currentTimeMillis(),
+                                submittedReply?.let { ChatReply(it.id, it.sender, it.message) }, pending = true)
+                            message = ""; reply = null
+                            sendPost(post)
+                        }
+                    }, modifier = Modifier.size(44.dp), enabled = message.isNotBlank() && !sending,
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = ink, contentColor = MaterialTheme.colorScheme.surface,
+                            disabledContainerColor = ink.copy(alpha = .08f), disabledContentColor = ink.copy(alpha = .3f))) {
+                        if (sending) CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "Sending message" }, color = secondary, strokeWidth = 2.dp)
+                        else Icon(Icons.Rounded.ArrowUpward, "Send message", Modifier.size(20.dp))
+                    }
+                }
             }
-            IconButton(onClick = { reply = null }) { Icon(Icons.Rounded.Close, "Cancel reply", Modifier.size(18.dp)) }
-        } }
-        val mention = Regex("(?:^|\\s)@([A-Za-z0-9_]*)$").find(message)
-        if (mention != null) {
-            state.messages.distinctBy { it.uid }.filter { it.handle().startsWith(mention.groupValues[1], ignoreCase = true) }.take(4).forEach { person ->
-                Text("@${person.handle()}", Modifier.fillMaxWidth().clickable { message = message.substring(0, message.lastIndexOf('@')) + "@${person.handle()} " }.padding(10.dp), style = MaterialTheme.typography.bodySmall, color = Color(0xFFA9C9FF))
+        }
+        error?.let { Text(it, Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        if (message.length >= 900) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("${message.length}/1000", color = secondary, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun ChatMessageRow(item: ChatMessage, own: Boolean, user: String?, highlighted: Boolean,
+    onMention: () -> Unit, onReply: () -> Unit, onReact: (String) -> Unit, onQuote: (String) -> Unit, onOpenActions: () -> Unit, onRetrySend: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val secondary = ink.copy(alpha = .56f)
+    val color = Color(android.graphics.Color.parseColor(chatNameColorHex(item.sender, MaterialTheme.colorScheme.surface.luminance() > .5f)))
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var choosing by remember(item.id) { mutableStateOf(false) }
+    var pending by remember(item.id) { mutableStateOf<(() -> Unit)?>(null) }
+    LaunchedEffect(choosing, pending) {
+        if (!choosing && pending != null) {
+            // Let the floating menu finish dismissing before restoring composer focus.
+            delay(180)
+            val action = pending; pending = null; action?.invoke()
+        }
+    }
+    fun select(action: () -> Unit) { pending = action; choosing = false }
+    val highlight by animateColorAsState(color.copy(alpha = if (highlighted) .12f else 0f), tween(250), label = "Quoted message highlight")
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(highlight).padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        item.reply?.let { quote -> ChatQuote(quote.sender, quote.message,
+            Modifier.fillMaxWidth().semantics { contentDescription = "Show message from ${quote.sender}" }.clickable(onClick = hapticClick { onQuote(quote.id) }), prefix = "Reply to ") }
+        Box {
+            Row(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClickLabel = "Message options",
+                onLongClick = hapticClick { onOpenActions(); choosing = true }).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(buildAnnotatedString {
+                    append(item.sender + ": ")
+                    addStyle(SpanStyle(color = color, fontWeight = FontWeight.SemiBold), 0, length)
+                    val offset = length
+                    append(item.message)
+                    Regex("@[A-Za-z0-9_]+").findAll(item.message).forEach { match -> addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), offset + match.range.first, offset + match.range.last + 1) }
+                }, Modifier.weight(1f).alignByBaseline().semantics { contentDescription = "Message from ${item.sender}: ${item.message}" },
+                    style = MaterialTheme.typography.bodyMedium, color = ink)
+                if (item.pending) Text("Sending…", Modifier.alignByBaseline(), style = MaterialTheme.typography.labelSmall, color = secondary)
+                else if (item.deliveryError != null) Text("Not sent · Retry", Modifier.alignByBaseline().clickable(onClick = hapticClick(onRetrySend)).semantics { contentDescription = "Retry message" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                else if (item.sentAt > 0) Text(android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(item.sentAt)),
+                    Modifier.alignByBaseline(), style = MaterialTheme.typography.labelSmall, color = secondary)
+            }
+            DropdownMenu(choosing, { choosing = false }, modifier = Modifier.width(264.dp), shape = RoundedCornerShape(18.dp), containerColor = MaterialTheme.colorScheme.surface) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    chatReactions.forEach { emoji ->
+                        TextButton(onClick = hapticClick { select { onReact(emoji) } }, enabled = !item.pending && item.deliveryError == null, modifier = Modifier.size(44.dp).semantics { contentDescription = "React $emoji" },
+                            contentPadding = PaddingValues(0.dp), shape = CircleShape,
+                            colors = ButtonDefaults.textButtonColors(containerColor = if (item.votes[user] == emoji) ink.copy(alpha = .09f) else Color.Transparent)) {
+                            Text(emoji, style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = ink.copy(alpha = .08f))
+                DropdownMenuItem(text = { Text("Reply") }, trailingIcon = { Icon(Icons.Rounded.Reply, null) }, onClick = hapticClick { select(onReply) }, enabled = !item.pending && item.deliveryError == null)
+                DropdownMenuItem(text = { Text("Copy text") }, trailingIcon = { Icon(Icons.Rounded.ContentCopy, null) }, onClick = hapticClick { select { clipboard.setText(AnnotatedString(item.message)) } })
+                DropdownMenuItem(text = { Text("Mention") }, trailingIcon = { Icon(Icons.Rounded.AlternateEmail, null) }, onClick = hapticClick { select(onMention) })
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(message, { message = it.take(1000) }, placeholder = { Text("Say something…") },
-                modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), maxLines = 4, enabled = !sending,
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Muted.copy(alpha = .5f), unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = Panel, unfocusedContainerColor = Panel, cursorColor = MaterialTheme.colorScheme.onSurface))
-            FilledIconButton(onClick = { if (!sending) { sending = true; error = null; scope.launch {
-                try { repo.send(room, message, reply); message = ""; reply = null }
-                catch (failure: Exception) { coroutineContext.ensureActive(); error = failure.localizedMessage }
-                finally { sending = false }
-            } } }, modifier = Modifier.padding(bottom = 4.dp).size(48.dp), enabled = message.isNotBlank() && !sending,
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface, contentColor = MaterialTheme.colorScheme.surface,
-                    disabledContainerColor = Panel, disabledContentColor = Muted)) {
-                if (sending) CircularProgressIndicator(Modifier.size(18.dp), color = Muted, strokeWidth = 2.dp)
-                else Icon(Icons.AutoMirrored.Rounded.Send, "Send message", Modifier.size(20.dp))
+        if (item.votes.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            item.votes.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
+                val selected = item.votes[user] == emoji
+                Surface(shape = CircleShape, color = ink.copy(alpha = if (selected) .12f else .035f),
+                    border = BorderStroke(if (selected) 1.dp else .5.dp, ink.copy(alpha = if (selected) .42f else .08f)),
+                    modifier = Modifier.semantics { contentDescription = "$emoji, $count reactions${if (selected) ", selected" else ""}" },
+                    onClick = hapticClick { onReact(emoji) }, enabled = !item.pending && item.deliveryError == null) {
+                    Text("$emoji  $count", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ChatQuote(sender: String, text: String, modifier: Modifier = Modifier, prefix: String = "") {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val color = Color(android.graphics.Color.parseColor(chatNameColorHex(sender, MaterialTheme.colorScheme.surface.luminance() > .5f)))
+    Row(modifier.clip(RoundedCornerShape(11.dp)).background(ink.copy(alpha = .055f)).height(IntrinsicSize.Min)) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(color.copy(alpha = .75f)))
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(prefix + sender, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = color)
+            Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = .6f))
         }
-        }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        Text("Public chat · Be kind to fellow fans", color = Muted, style = MaterialTheme.typography.labelSmall)
     }
 }

@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.*
 import com.streamify.app.downloads.*
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -16,6 +17,11 @@ import java.io.File
 class DownloadsPolishTest {
     private val context=InstrumentationRegistry.getInstrumentation().targetContext
     private val device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    @Before fun allowTestNotifications() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     @Test fun endingAutoplayAndMovieRequiresTap() {
         val started=java.util.concurrent.atomic.AtomicInteger(0)
         ActivityScenario.launch(DownloadsActivity::class.java).use {scenario ->
@@ -48,7 +54,7 @@ class DownloadsPolishTest {
             assertEquals(0,starts.get())
             scenario.onActivity {overlay!!.update(100.0,1800.0,false,false);overlay!!.update(1800.0,1800.0,true,false)}
             repeat(12) {Thread.sleep(1000);scenario.onActivity {overlay!!.update(1800.0,1800.0,true,false)}}
-            assertEquals(1,starts.get())
+            assertEquals("Watch Credits stays cancelled for the same episode after seeking away and back",0,starts.get())
             scenario.onActivity {overlay!!.close()}
         }
     }
@@ -123,8 +129,9 @@ class DownloadsPolishTest {
         store.update(item)
         try {ActivityScenario.launch(DownloadsActivity::class.java).use {
             device.wait(Until.findObject(By.text("Breaking Bad")),10000)!!.click()
-            val more=device.wait(Until.findObject(By.text("View more episodes")),5000)!!
-            more.click()
+            assertNotNull(device.wait(Until.findObject(By.text("View more episodes")),5000))
+            assertNotNull(device.wait(Until.findObject(By.desc("Play Breaking Bad, season 1 episode 1")),5000))
+            device.wait(Until.findObject(By.text("1. Episode 1")),5000)!!.click()
             assertTrue(device.wait(Until.gone(By.text("View more episodes")),5000))
             device.pressBack()
             assertNotNull(device.wait(Until.findObject(By.text("View more episodes")),5000))

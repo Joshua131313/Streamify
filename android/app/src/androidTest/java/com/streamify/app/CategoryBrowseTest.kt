@@ -32,7 +32,7 @@ class CategoryBrowseTest {
                 assertNotNull(heading)
                 val top = heading!!.visibleBounds.top
                 scenario.onActivity { a -> ViewModelProvider(a)[StreamifyViewModel::class.java].selected = Media(if(type==MediaType.ANIME)1 else 1396, type, "Test details") }
-                device.wait(Until.findObject(By.desc("Back")), 10000)!!.click()
+                device.wait(Until.findObject(By.desc("Close details")), 10000)!!.click()
                 assertEquals(top, device.wait(Until.findObject(By.text("Popular $label")), 5000)!!.visibleBounds.top)
                 var loadedPage = 0
                 var attempts = 0

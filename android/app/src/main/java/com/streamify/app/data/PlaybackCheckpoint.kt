@@ -14,6 +14,12 @@ class PlaybackCheckpoint(private val initial: History, private val save: (Histor
         latest = initial.copy(positionSeconds = position.coerceAtMost(duration), durationSeconds = duration, watchedAt = clock())
         checkpoint(force)
     }
+    /** A recent seek can precede the next persisted checkpoint. Completion must also supersede stale history. */
+    internal fun resumePosition(saved: History?): Double {
+        val entry = latest ?: saved ?: return 0.0
+        return if (entry.durationSeconds in 60.0..43_200.0 && entry.positionSeconds.isFinite() && entry.resumable)
+            entry.positionSeconds else 0.0
+    }
     fun flush() = checkpoint(true)
     private fun checkpoint(force: Boolean) {
         val entry = latest ?: return
@@ -44,7 +50,7 @@ fun playbackProgressScript(resumeSeconds: Double): String = """
     restored.add(v);
   }
   function emit(v,force){
-    if(!valid(v)||!restored.has(v)||(!force&&Date.now()-last<1000))return;
+    if(!valid(v)||!restored.has(v))return;
     if(v.getBoundingClientRect().width<100)return;
     last=Date.now();
     try{StreamifyProgress.postMessage(JSON.stringify({position:v.ended?v.duration:v.currentTime,duration:v.duration,force:!!force,ended:!!v.ended}));}catch(e){}
@@ -52,8 +58,10 @@ fun playbackProgressScript(resumeSeconds: Double): String = """
   function bind(){document.querySelectorAll('video').forEach(function(v){
     if(bound.has(v))return;bound.add(v);
     ['loadedmetadata','canplay'].forEach(function(e){v.addEventListener(e,function(){restore(v);});});
-    v.addEventListener('timeupdate',function(){restore(v);if(!v.paused)emit(v,false);});
-    ['pause','ended','seeked'].forEach(function(e){v.addEventListener(e,function(){emit(v,e!=='seeked');});});
+    v.addEventListener('timeupdate',function(){restore(v);if(!v.paused&&Date.now()-last>=1000)emit(v,false);});
+    // A paused seek may be the last event before a player switch. Keep normal write throttling.
+    v.addEventListener('seeked',function(){emit(v,false);});
+    ['pause','ended'].forEach(function(e){v.addEventListener(e,function(){emit(v,true);});});
     restore(v);
   });}
   new MutationObserver(bind).observe(document,{childList:true,subtree:true});

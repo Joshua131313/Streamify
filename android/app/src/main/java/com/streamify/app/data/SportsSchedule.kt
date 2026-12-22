@@ -6,10 +6,11 @@ import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.io.IOException
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.coroutines.coroutineContext
 
-// An all-leagues view otherwise launches fifteen requests simultaneously.
+// Bound the all-leagues/date-edge request fanout.
 private val scheduleRequests = Semaphore(3)
 
 internal suspend fun loadSportsSchedule(
@@ -17,8 +18,15 @@ internal suspend fun loadSportsSchedule(
     date: LocalDate,
     backend: String = "",
     retryDelayMillis: Long = 600,
+    now: Instant = Instant.now(),
+    zone: ZoneId = ZoneId.systemDefault(),
     fetch: suspend (String) -> String = { request(it) }
 ): Schedule {
+    if (league == League.TENNIS) return loadTennisSchedule(date, now, zone, fetch)
+    if (league == League.CFL) return CflData.schedule(date, now, zone, fetch)
+    val today = now.atZone(zone).toLocalDate()
+    val startDate = if (date == today) date.minusDays(1) else date
+    fun selected(games: List<Game>) = games.observeSportsFinishes(now).forSportsDay(date, now, zone)
     suspend fun get(url: String): JSONObject {
         try {
             return scheduleRequests.withPermit { JSONObject(fetch(url)) }
@@ -35,37 +43,35 @@ internal suspend fun loadSportsSchedule(
     }
     val base = backend.trim().trimEnd('/')
     var backendGames: List<Game> = emptyList()
-    if (base.isNotEmpty()) {
+    if (base.isNotEmpty() && !league.isCollege) {
         require(httpsUrl(base)) { "The sports API address must use HTTPS. Update it in Settings." }
         try {
-            val json = get("$base/api/schedule?league=${league.name.lowercase()}&start=$date&end=$date")
+            val json = get("$base/api/schedule?league=${league.name.lowercase()}&start=$startDate&end=$date")
             val games = json.getJSONArray("games").objects().map { parseBackendGame(it, league) }
-            backendGames = games.filter { it.localDate == date }
+            backendGames = games
             if ((json.optJSONArray("failedDates")?.length() ?: 0) == 0) {
-                return Schedule(games.filter { it.localDate == date }.distinctBy { it.key }.sortedBy { it.date }, false)
+                return Schedule(selected(games), false)
             }
         } catch (error: Exception) { if (error is CancellationException) throw error
             coroutineContext.ensureActive() }
         // The public schedule source needs no movie API key or backend credentials.
     }
     val results = coroutineScope {
-        (-1L..1L).map { offset -> async {
+        ((if (date == today) -2L else -1L)..1L).flatMap { offset -> league.scoreboardUrls(date.plusDays(offset)).map { url -> async {
             try {
-                val day = date.plusDays(offset).format(DateTimeFormatter.BASIC_ISO_DATE)
-                val json = get("https://site.api.espn.com/apis/site/v2/sports/${league.sport}/${league.name.lowercase()}/scoreboard?dates=$day&limit=100")
+                val json = get(url)
                 Result.success(json.getJSONArray("events").objects().mapNotNull { parseESPN(it, league) })
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
             coroutineContext.ensureActive()
                 Result.failure<List<Game>>(error)
             }
-        } }.awaitAll()
+        } } }.awaitAll()
     }
-    if (results.all { it.isFailure } && backendGames.isEmpty()) {
+    if (results.all { it.isFailure } && selected(backendGames).isEmpty()) {
         val throttled = results.any { (it.exceptionOrNull() as? HttpStatusException)?.status == 429 }
         throw IOException(if (throttled) "Scores are being requested too quickly. Wait a moment, then retry."
             else "The sports provider couldn’t load this date. Please try again shortly.")
     }
-    return Schedule((results.flatMap { it.getOrDefault(emptyList()) } + backendGames).filter { it.localDate == date }
-        .distinctBy { it.key }.sortedBy { it.date }, results.any { it.isFailure })
+    return Schedule(selected(results.flatMap { it.getOrDefault(emptyList()) } + backendGames), results.any { it.isFailure })
 }

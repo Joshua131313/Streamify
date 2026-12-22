@@ -1,5 +1,15 @@
 package com.streamify.app.data
 
+import java.util.Locale
+
+/** YouTube's embedded client identity is the app ID registered during install. */
+internal fun sportsEmbedBaseURL(providerURL: String, installedPackageName: String): String {
+    if (officialCollegeEmbedURL(providerURL) == null) return providerURL
+    val appID = installedPackageName.lowercase(Locale.ROOT)
+    require(appID.matches(Regex("[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+")))
+    return "https://$appID"
+}
+
 fun playerDocument(url: String): String {
     require(httpsUrl(url))
     val escaped = url.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")

@@ -61,7 +61,13 @@ object AnimeCatalog {
         json.optJSONObject("title")?.text("english").orEmpty().ifBlank { json.optJSONObject("title")?.text("romaji").orEmpty() },
         json.text("description").replace(Regex("<[^>]+>"), ""), json.optJSONObject("coverImage")?.text("large").orEmpty(),
         json.text("bannerImage"), json.optDouble("averageScore", 0.0) / 10,
-        json.optJSONObject("startDate")?.optInt("year")?.takeIf { it > 0 }?.toString().orEmpty())
+        json.optJSONObject("startDate")?.let { start ->
+            val year = start.optInt("year")
+            val month = start.optInt("month")
+            val day = start.optInt("day")
+            runCatching { java.time.LocalDate.of(year, month, day).takeIf { year > 0 }?.toString() }.getOrNull()
+                ?: year.takeIf { it > 0 }?.toString().orEmpty()
+        }.orEmpty(), releaseStatus = json.text("status"))
     internal fun episodeCount(json: JSONObject): Int {
         if (json.text("status") == "NOT_YET_RELEASED") return 0
         val next = json.optJSONObject("nextAiringEpisode")?.optInt("episode") ?: 0
@@ -69,9 +75,13 @@ object AnimeCatalog {
     }
     suspend fun catalog(page: Int, search: String, topRated: Boolean, genre: String? = null): MediaPage {
         val sort = if (topRated) "SCORE_DESC" else "POPULARITY_DESC"
-        val data = query("query(\$page:Int,\$search:String,\$genre:String){Page(page:\$page,perPage:24){pageInfo{hasNextPage} media(type:ANIME,isAdult:false,search:\$search,genre:\$genre,sort:$sort){$fields}}}",
-            JSONObject().put("genre", genre ?: JSONObject.NULL).put("page", page).put("search", search.takeIf { it.isNotBlank() } ?: JSONObject.NULL)).getJSONObject("Page")
-        return MediaPage(data.optJSONArray("media").objects().map(::media), page, if (data.getJSONObject("pageInfo").optBoolean("hasNextPage")) page + 1 else page)
+        val visibility = if (search.isBlank()) CatalogVisibility.RELEASED else CatalogVisibility.ALL
+        val releaseFilter = if (search.isBlank()) ",status_not:NOT_YET_RELEASED" else ""
+        return visibleCatalogPage(page, visibility, java.time.LocalDate.now()) { cursor ->
+            val data = query("query(\$page:Int,\$search:String,\$genre:String){Page(page:\$page,perPage:24){pageInfo{hasNextPage} media(type:ANIME,isAdult:false,search:\$search,genre:\$genre,sort:$sort$releaseFilter){$fields}}}",
+                JSONObject().put("genre", genre ?: JSONObject.NULL).put("page", cursor).put("search", search.takeIf { it.isNotBlank() } ?: JSONObject.NULL)).getJSONObject("Page")
+            MediaPage(data.optJSONArray("media").objects().map(::media), cursor, if (data.getJSONObject("pageInfo").optBoolean("hasNextPage")) cursor + 1 else cursor)
+        }
     }
     private suspend fun title(id: Int) = query("query(\$id:Int){Media(id:\$id,type:ANIME,isAdult:false){$fields}}", JSONObject().put("id", id)).getJSONObject("Media")
     suspend fun identity(id: Int): AnimeIdentity {

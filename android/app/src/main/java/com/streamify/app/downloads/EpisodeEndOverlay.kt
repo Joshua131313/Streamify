@@ -3,6 +3,7 @@ package com.streamify.app.downloads
 import android.app.Activity
 import android.graphics.Color
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
@@ -13,15 +14,11 @@ import androidx.lifecycle.LifecycleOwner
 internal fun episodeEndOffer(position:Double,duration:Double):Boolean =
     position.isFinite() && duration.isFinite() && duration>=300 && position>=duration-(duration*.05).coerceIn(30.0,90.0)
 
-class EpisodeEndOverlay(private val activity:Activity,private val play:()->Unit) {
+class EpisodeEndOverlay internal constructor(private val activity:Activity,private val state:EpisodeAutoplayState,private val play:()->Unit) {
+    constructor(activity:Activity,play:()->Unit):this(activity,EpisodeAutoplayState(),play)
     private val density=activity.resources.displayMetrics.density
     private fun dp(n:Int)=(n*density).toInt()
     private val host=activity.window.decorView as ViewGroup
-    private var dismissed=false
-    private var launched=false
-    private var elapsed=0L
-    private var previous=0L
-    private var endedBefore=false
     private var fill=0f
     private var animator:android.animation.ValueAnimator?=null
     private var fillTarget=0f
@@ -40,32 +37,37 @@ class EpisodeEndOverlay(private val activity:Activity,private val play:()->Unit)
             view.clipToOutline=true
         }
         val credits=TextView(activity);style(credits,"Watch Credits",false)
-        credits.setOnClickListener {dismissed=true;row.visibility=View.GONE}
+        credits.setOnClickListener {credits.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);state.watchCredits();row.visibility=View.GONE}
         row.addView(credits,LinearLayout.LayoutParams(-2,dp(48)))
         style(next,"▶  Next Episode",true);next.contentDescription="Play next episode"
-        next.setOnClickListener {launch()}
+        next.setOnClickListener {next.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);launch()}
         row.addView(next,LinearLayout.LayoutParams(-2,dp(48)).apply {marginStart=dp(10)})
         host.addView(row,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.END).apply {setMargins(dp(20),0,dp(28),dp(28))})
     }
-    private fun launch() {if(!launched) {launched=true;row.visibility=View.GONE;play()}}
+    private fun launch() {if(state.claimAdvance()) {row.visibility=View.GONE;play()}}
+    fun cancelFromVideoTap():Boolean {
+        if(row.visibility!=View.VISIBLE || state.launched) return false
+        state.cancelAutomaticPlayback();animator?.cancel();fill=0f;fillTarget=0f;next.invalidate()
+        next.text="▶  Next Episode";next.contentDescription="Play next episode"
+        return true
+    }
     fun update(position:Double,duration:Double,ended:Boolean,hidden:Boolean,controls:Boolean=false) {
         val now=android.os.SystemClock.elapsedRealtime()
-        val delta=if(previous==0L) 0L else (now-previous).coerceAtMost(1500L)
-        previous=now
-        if(!ended && !episodeEndOffer(position,duration)) {dismissed=false;elapsed=0;endedBefore=false}
-        val visible=!hidden && !dismissed && !launched && (ended || episodeEndOffer(position,duration))
+        val offered=ended || episodeEndOffer(position,duration)
+        val visible=!hidden && !state.dismissed && !state.launched && offered
         row.visibility=if(visible) View.VISIBLE else View.GONE
         (row.layoutParams as FrameLayout.LayoutParams).bottomMargin=dp(if(controls) 118 else 28)
         row.requestLayout();row.bringToFront()
-        if(visible && ended && endedBefore && (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==true) elapsed+=delta
-        endedBefore=ended
-        next.contentDescription=if(ended && visible) "Next episode playing in ${((10000-elapsed).coerceAtLeast(0)+999)/1000} seconds" else "Play next episode"
-        val target=(elapsed/10000f).coerceIn(0f,1f)
+        val due=state.update(now,offered,ended,visible,(activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==true)
+        val automatic=ended && visible && !state.cancelled
+        next.text=if(automatic) "▶  Next Episode · ${state.remainingSeconds}s" else "▶  Next Episode"
+        next.contentDescription=if(automatic) "Next episode playing in ${state.remainingSeconds} seconds" else "Play next episode"
+        val target=state.progress
         if(target!=fillTarget) {
             fillTarget=target;animator?.cancel()
             animator=android.animation.ValueAnimator.ofFloat(fill,target).apply {this.duration=250L;addUpdateListener {fill=it.animatedValue as Float;next.invalidate()};start()}
         }
-        if(visible && ended && elapsed>=10000) launch()
+        if(due) launch()
     }
-    fun close() {animator?.cancel();host.removeView(row)}
+    fun close() {state.suspendPresentation();animator?.cancel();host.removeView(row)}
 }

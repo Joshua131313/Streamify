@@ -26,7 +26,8 @@ class MultiWatchLayoutTest {
     @Test fun slotsReflowWithoutReloadingExistingPlayers() {
         val vm = StreamifyViewModel(ApplicationProvider.getApplicationContext<Application>())
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        device.setOrientationNatural()
+        try { ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 vm.queueStream(Stream("Game 1", "https://127.0.0.1:1/first"))
                 activity.setContent { StreamifyTheme { MultiWatchScreen(vm) } }
@@ -54,6 +55,6 @@ class MultiWatchLayoutTest {
                 views[0].getLocationOnScreen(left); views[1].getLocationOnScreen(right)
                 assertEquals(left[1], right[1]); assertTrue(right[0] > left[0])
             }
-        }
+        } } finally { device.unfreezeRotation() }
     }
 }

@@ -4,6 +4,9 @@ import android.app.*
 import android.content.Intent
 import android.os.IBinder
 import android.os.PowerManager
+import com.streamify.app.data.LocalStore
+import com.streamify.app.data.MediaType
+import com.streamify.app.data.StreamifyRepository
 import kotlinx.coroutines.*
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -29,14 +32,21 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val key = intent?.getStringExtra("key").orEmpty()
         when(intent?.action) {
-            "pause" -> { store.change(key) { it.copy(state="paused") }; if(current==key) connection?.disconnect() }
-            "resume" -> store.change(key) { it.copy(state="queued",error="") }
+            "pause" -> {
+                store.change(key) { it.afterProgressCommand("pause") }
+                if (current == key && store.get(key)?.state == "paused") connection?.disconnect()
+            }
+            "resume" -> store.change(key) { it.afterProgressCommand("resume") }
             "delete" -> {val keys=intent?.getStringArrayListExtra("keys")?.toSet() ?: setOf(key);store.markDeleting(keys);if(current in keys) connection?.disconnect()}
         }
         if(worker?.isActive != true) worker = scope.launch {
             while(isActive) {
-                store.removeAll(store.items.value.filter {it.state=="deleting"}.map {it.key}.toSet())
-                val next = store.items.value.firstOrNull { it.state=="queued" } ?: break
+                val deleting = store.items.value.filter { it.state == "deleting" }
+                store.removeAll(deleting.map { it.key }.toSet())
+                if (deleting.any { it.cinejoyStatusURL.isNotBlank() }) withContext(Dispatchers.IO) {
+                    deleting.map { it.cinejoyStatusURL }.distinct().forEach(CinejoyDownloads::release)
+                }
+                val next = store.claimQueued() ?: break
                 current=next.key
                 withContext(Dispatchers.IO) {
                     val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Streamify:download")
@@ -54,34 +64,65 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
     private fun active(key: String) = store.get(key)?.state in listOf("resolving","downloading")
-    private fun transfer(initial: DownloadItem) {
+    private suspend fun transfer(initial: DownloadItem) {
         val key = initial.key
-        store.change(key) { it.copy(state="resolving",error="") }
+        if (!active(key)) return
         var item = store.get(key) ?: return
         val file = store.file(key)
-        if(item.total>0 && file.length()==item.total) { store.change(key) { it.copy(state="complete",bytes=item.total) };return }
+        if(item.total>0 && file.length()==item.total) {
+            store.change(key) { if (active(key)) it.copy(state="complete",bytes=item.total) else it }
+            return
+        }
         fun saveCaption(url:String?) {
             if(url==null || !active(key) || store.subtitleFile(key).exists()) return
             runCatching {SubtitleDownload.save(store,key,SubtitleDownload.fetch(url)) {active(key)}}
         }
-        var link = item.url.ifBlank { DownloadResolver.resolve(item,::saveCaption) }
-        if(item.url.isNotBlank() && !store.subtitleFile(key).exists() && active(key)) runCatching {saveCaption(DownloadResolver.subtitle(item))}
+        suspend fun resolveIdentity(): DownloadItem {
+            if (item.mediaType != MediaType.ANIME || item.animeTarget != null) return item
+            val target = StreamifyRepository(LocalStore(applicationContext)).animeDownload(item.id, item.season, item.episode)
+                ?: error("No verified download source matches this anime episode.")
+            if (!active(key)) throw CancellationException("Download paused or removed")
+            item = item.copy(animeTarget = target)
+            store.change(key) { if (active(key)) it.copy(animeTarget = target) else it }
+            return item
+        }
+        val cinejoy = item.cinejoyOption.isNotBlank()
+        suspend fun resolveLink(): String {
+            if (!cinejoy) return DownloadResolver.resolve(resolveIdentity(), ::saveCaption)
+            return CinejoyDownloads.resolve(store.get(key) ?: item, active = { active(key) }, update = { preparation ->
+                store.change(key) {
+                    it.copy(cinejoyStatusURL = preparation.statusURL, cinejoyPhase = preparation.phase, cinejoyFraction = preparation.fraction)
+                }
+                store.get(key)?.takeIf { it.state == "resolving" }?.cinejoyProgressLabel()?.let { label ->
+                    getSystemService(NotificationManager::class.java).notify(700, notification("${item.title} · $label"))
+                }
+            })
+        }
+        var link = if (item.url.isBlank()) resolveLink() else item.url
+        if(!cinejoy && item.url.isNotBlank() && !store.subtitleFile(key).exists() && active(key)) {
+            try { saveCaption(DownloadResolver.subtitle(resolveIdentity())) }
+            catch (error: CancellationException) { throw error }
+            catch (_: Exception) { /* A missing subtitle does not block an existing video transfer. */ }
+        }
         if(!active(key)) return
         fun connect(url: String): HttpURLConnection {
-            val c = URL(url).openConnection() as HttpURLConnection
+            val address = URL(url)
+            if (cinejoy) check(CinejoyDownloads.allowedTransferURL(address)) { "Unsupported Cinejoy video address." }
+            val c = address.openConnection() as HttpURLConnection
+            if (cinejoy) c.instanceFollowRedirects = false
             connection=c; c.connectTimeout=15000;c.readTimeout=20000
             c.setRequestProperty("Accept-Encoding","identity")
             if(file.length()>0) { c.setRequestProperty("Range","bytes=${file.length()}-"); if(item.validator.isNotBlank()) c.setRequestProperty("If-Range",item.validator) }
             return c
         }
         var c = connect(link)
-        if(c.responseCode in listOf(401,403,404)) {
-            c.disconnect();link=DownloadResolver.resolve(item,::saveCaption)
+        if(c.responseCode in listOf(401,403,404,410)) {
+            c.disconnect();link=resolveLink()
             check(file.length()==0L || link==item.url || item.validator.isNotBlank()) { "Source changed. Delete this partial download and download again." }
             c=connect(link)
         }
         if(!active(key)) return
-        check(c.url.protocol=="https") { "Unsupported download redirect." }
+        check(if (cinejoy) CinejoyDownloads.allowedTransferURL(c.url) else c.url.protocol=="https") { "Unsupported download redirect." }
         val offset=file.length()
         val validator = c.getHeaderField("ETag")?.takeUnless { it.startsWith("W/") } ?: c.getHeaderField("Last-Modified").orEmpty()
         val type=c.contentType.orEmpty().substringBefore(';')
@@ -100,6 +141,7 @@ class DownloadService : Service() {
             var count=offset;var last=0L
             while(count<total && store.get(key)?.state=="downloading") {
                 val n=input.read(buffer,0,minOf(buffer.size.toLong(),total-count).toInt())
+                if (!active(key)) break
                 check(n>0) { "Connection ended early. Tap retry to resume." }
                 output.write(buffer,0,n);count+=n
                 if(System.currentTimeMillis()-last>1000) {

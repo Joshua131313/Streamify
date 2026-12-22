@@ -1,0 +1,433 @@
+{
+  "events": [
+    {
+      "id": "10-2026",
+      "name": "Erste Bank Open",
+      "venue": {
+        "displayName": "Vienna, Austria"
+      },
+      "links": [
+        {
+          "language": "en-US",
+          "rel": [
+            "summary",
+            "desktop",
+            "event"
+          ],
+          "href": "https://www.espn.com/tennis/scoreboard/tournament/_/eventId/10-2026/competitionType/1",
+          "text": "Summary",
+          "shortText": "Summary",
+          "isExternal": false,
+          "isPremium": false,
+          "isHidden": false
+        },
+        {
+          "language": "en-US",
+          "rel": [
+            "bracket",
+            "desktop",
+            "event"
+          ],
+          "href": "https://www.espn.com/tennis/bracket/_/year/2026/tournamentId/10/type/1",
+          "text": "Bracket",
+          "shortText": "Bracket",
+          "isExternal": false,
+          "isPremium": false,
+          "isHidden": false
+        }
+      ],
+      "groupings": [
+        {
+          "grouping": {
+            "id": "1",
+            "slug": "mens-singles",
+            "displayName": "Men's Singles"
+          },
+          "competitions": [
+            {
+              "id": "187149",
+              "uid": "s:850~l:851~e:10-2026~c:187149",
+              "date": "2026-10-24T09:00Z",
+              "startDate": "2026-10-24T09:00Z",
+              "timeValid": true,
+              "recent": false,
+              "status": {
+                "period": 3,
+                "type": {
+                  "id": "3",
+                  "name": "STATUS_FINAL",
+                  "state": "post",
+                  "completed": true,
+                  "description": "Final",
+                  "detail": "Final",
+                  "shortDetail": "Final"
+                }
+              },
+              "venue": {
+                "fullName": "Vienna, Austria",
+                "court": "Glaubandich Court"
+              },
+              "format": {
+                "regulation": {
+                  "periods": 5
+                }
+              },
+              "notes": [
+                {
+                  "text": "Jacob Fearnley (GBR) bt Pablo Carreno Busta (ESP) 6-4 3-6 6-3",
+                  "type": "event"
+                }
+              ],
+              "geoBroadcasts": [],
+              "broadcasts": [],
+              "broadcast": "",
+              "competitors": [
+                {
+                  "id": "1590",
+                  "uid": "s:850~l:851~a:1590",
+                  "type": "athlete",
+                  "order": 2,
+                  "homeAway": "away",
+                  "winner": false,
+                  "linescores": [
+                    {
+                      "value": 4.0,
+                      "winner": false
+                    },
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    },
+                    {
+                      "value": 3.0,
+                      "winner": false
+                    }
+                  ],
+                  "athlete": {
+                    "guid": "7ba77580-4f3a-73fd-66f7-7354306769dd",
+                    "displayName": "Pablo Carreno Busta",
+                    "shortName": "P. Carreno Busta",
+                    "fullName": "Pablo Carreno Busta",
+                    "flag": {
+                      "href": "https://a.espncdn.com/i/teamlogos/countries/500/esp.png",
+                      "alt": "Spain",
+                      "rel": [
+                        "country-flag"
+                      ]
+                    },
+                    "links": [
+                      {
+                        "language": "en-US",
+                        "rel": [
+                          "playercard",
+                          "desktop",
+                          "athlete"
+                        ],
+                        "href": "https://www.espn.com/tennis/player/_/id/1590/pablo-carreno-busta",
+                        "text": "Player Card",
+                        "shortText": "Player Card",
+                        "isExternal": false,
+                        "isPremium": false,
+                        "isHidden": false
+                      }
+                    ]
+                  },
+                  "statistics": []
+                },
+                {
+                  "id": "11685",
+                  "uid": "s:850~l:851~a:11685",
+                  "type": "athlete",
+                  "order": 1,
+                  "homeAway": "home",
+                  "winner": true,
+                  "linescores": [
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    },
+                    {
+                      "value": 3.0,
+                      "winner": false
+                    },
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    }
+                  ],
+                  "athlete": {
+                    "guid": "dbf5766d-f283-30f0-8b52-778dd47c684d",
+                    "displayName": "Jacob Fearnley",
+                    "shortName": "J. Fearnley",
+                    "fullName": "Jacob Fearnley",
+                    "flag": {
+                      "href": "https://a.espncdn.com/i/teamlogos/countries/500/gbr.png",
+                      "alt": "Great Britain",
+                      "rel": [
+                        "country-flag"
+                      ]
+                    },
+                    "links": [
+                      {
+                        "language": "en-US",
+                        "rel": [
+                          "playercard",
+                          "desktop",
+                          "athlete"
+                        ],
+                        "href": "https://www.espn.com/tennis/player/_/id/11685/jacob-fearnley",
+                        "text": "Player Card",
+                        "shortText": "Player Card",
+                        "isExternal": false,
+                        "isPremium": false,
+                        "isHidden": false
+                      }
+                    ]
+                  },
+                  "statistics": []
+                }
+              ],
+              "tournamentId": 10,
+              "type": {
+                "id": "1",
+                "text": "Men's Singles",
+                "slug": "mens-singles"
+              },
+              "round": {
+                "id": "11",
+                "displayName": "Qualifying 1st Round"
+              },
+              "wasSuspended": false
+            }
+          ]
+        },
+        {
+          "grouping": {
+            "id": "3",
+            "slug": "mens-doubles",
+            "displayName": "Men's Doubles"
+          },
+          "competitions": [
+            {
+              "id": "187264",
+              "uid": "s:850~l:851~e:10-2026~c:187264",
+              "date": "2026-10-27T10:30Z",
+              "startDate": "2026-10-27T10:30Z",
+              "timeValid": true,
+              "recent": false,
+              "status": {
+                "period": 2,
+                "type": {
+                  "id": "3",
+                  "name": "STATUS_FINAL",
+                  "state": "post",
+                  "completed": true,
+                  "description": "Final",
+                  "detail": "Final",
+                  "shortDetail": "Final"
+                }
+              },
+              "venue": {
+                "fullName": "Vienna, Austria",
+                "court": "Glaubandich Court"
+              },
+              "format": {
+                "regulation": {
+                  "periods": 5
+                }
+              },
+              "notes": [
+                {
+                  "text": "Maximo Gonzalez (ARG) & Andres Molteni (ARG) bt Santiago Gonzalez (MEX) & Bart Stevens (NED) 7-5 6-3",
+                  "type": "event"
+                }
+              ],
+              "geoBroadcasts": [],
+              "broadcasts": [],
+              "broadcast": "",
+              "competitors": [
+                {
+                  "id": "1045-2152",
+                  "uid": "s:850~l:851~t:1045-2152",
+                  "type": "team",
+                  "order": 2,
+                  "homeAway": "away",
+                  "winner": true,
+                  "linescores": [
+                    {
+                      "value": 7.0,
+                      "winner": true
+                    },
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    }
+                  ],
+                  "roster": {
+                    "displayName": "Maximo Gonzalez / Andres Molteni",
+                    "shortDisplayName": "M. Gonzalez / A. Molteni",
+                    "athletes": [
+                      {
+                        "guid": "c8ae038b-dd77-3b1a-601d-a1d2ce8561a9",
+                        "displayName": "Maximo Gonzalez",
+                        "shortName": "M. Gonzalez",
+                        "fullName": "Maximo Gonzalez",
+                        "flag": {
+                          "href": "https://a.espncdn.com/i/teamlogos/countries/500/arg.png",
+                          "alt": "Argentina",
+                          "rel": [
+                            "country-flag"
+                          ]
+                        },
+                        "links": [
+                          {
+                            "language": "en-US",
+                            "rel": [
+                              "playercard",
+                              "desktop",
+                              "athlete"
+                            ],
+                            "href": "https://www.espn.com/tennis/player/_/id/1045/maximo-gonzalez",
+                            "text": "Player Card",
+                            "shortText": "Player Card",
+                            "isExternal": false,
+                            "isPremium": false,
+                            "isHidden": false
+                          }
+                        ]
+                      },
+                      {
+                        "guid": "f18a6157-556a-7aff-0f7e-00e69e54512b",
+                        "displayName": "Andres Molteni",
+                        "shortName": "A. Molteni",
+                        "fullName": "Andres Molteni",
+                        "flag": {
+                          "href": "https://a.espncdn.com/i/teamlogos/countries/500/arg.png",
+                          "alt": "Argentina",
+                          "rel": [
+                            "country-flag"
+                          ]
+                        },
+                        "links": [
+                          {
+                            "language": "en-US",
+                            "rel": [
+                              "playercard",
+                              "desktop",
+                              "athlete"
+                            ],
+                            "href": "https://www.espn.com/tennis/player/_/id/2152/andres-molteni",
+                            "text": "Player Card",
+                            "shortText": "Player Card",
+                            "isExternal": false,
+                            "isPremium": false,
+                            "isHidden": false
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "statistics": []
+                },
+                {
+                  "id": "666-3162",
+                  "uid": "s:850~l:851~t:666-3162",
+                  "type": "team",
+                  "order": 1,
+                  "homeAway": "home",
+                  "winner": false,
+                  "linescores": [
+                    {
+                      "value": 5.0,
+                      "winner": false
+                    },
+                    {
+                      "value": 3.0,
+                      "winner": false
+                    }
+                  ],
+                  "roster": {
+                    "displayName": "Santiago Gonzalez / Bart Stevens",
+                    "shortDisplayName": "S. Gonzalez / B. Stevens",
+                    "athletes": [
+                      {
+                        "guid": "81b993ef-f76e-ce51-4cc8-50daf9273b7d",
+                        "displayName": "Santiago Gonzalez",
+                        "shortName": "S. Gonzalez",
+                        "fullName": "Santiago Gonzalez",
+                        "flag": {
+                          "href": "https://a.espncdn.com/i/teamlogos/countries/500/mex.png",
+                          "alt": "Mexico",
+                          "rel": [
+                            "country-flag"
+                          ]
+                        },
+                        "links": [
+                          {
+                            "language": "en-US",
+                            "rel": [
+                              "playercard",
+                              "desktop",
+                              "athlete"
+                            ],
+                            "href": "https://www.espn.com/tennis/player/_/id/666/santiago-gonzalez",
+                            "text": "Player Card",
+                            "shortText": "Player Card",
+                            "isExternal": false,
+                            "isPremium": false,
+                            "isHidden": false
+                          }
+                        ]
+                      },
+                      {
+                        "guid": "0d4bb041-7f83-86ab-ad50-222df421c851",
+                        "displayName": "Bart Stevens",
+                        "shortName": "B. Stevens",
+                        "fullName": "Bart Stevens",
+                        "flag": {
+                          "href": "https://a.espncdn.com/i/teamlogos/countries/500/ned.png",
+                          "alt": "Netherlands",
+                          "rel": [
+                            "country-flag"
+                          ]
+                        },
+                        "links": [
+                          {
+                            "language": "en-US",
+                            "rel": [
+                              "playercard",
+                              "desktop",
+                              "athlete"
+                            ],
+                            "href": "https://www.espn.com/tennis/player/_/id/3162/bart-stevens",
+                            "text": "Player Card",
+                            "shortText": "Player Card",
+                            "isExternal": false,
+                            "isPremium": false,
+                            "isHidden": false
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "statistics": []
+                }
+              ],
+              "tournamentId": 10,
+              "type": {
+                "id": "3",
+                "text": "Men's Doubles",
+                "slug": "mens-doubles"
+              },
+              "round": {
+                "id": "11",
+                "displayName": "Qualifying 1st Round"
+              },
+              "wasSuspended": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

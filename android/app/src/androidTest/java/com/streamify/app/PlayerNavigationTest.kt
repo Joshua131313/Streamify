@@ -105,6 +105,7 @@ class PlayerNavigationTest {
     }
 
     @Test fun fullscreenRetainsCloseAndBackExitsFullscreenFirst() {
+        device.setOrientationNatural()
         launch().use { scenario ->
             assertNotNull(device.wait(Until.findObject(By.desc("Close player")), 10000))
             var callbackInvoked = false
@@ -112,39 +113,46 @@ class PlayerNavigationTest {
                 val player = web(activity.window.decorView)!!
                 player.webChromeClient!!.onShowCustomView(FrameLayout(activity), WebChromeClient.CustomViewCallback { callbackInvoked = true })
             }
-            assertNotNull(device.wait(Until.findObject(By.desc("Exit fullscreen")), 5000))
+            assertNotNull(device.wait(Until.findObject(By.desc("Show player options")), 5000))
             device.wait(Until.findObject(By.text("Got it")), 6000)?.click()
             assertNull(device.findObject(By.desc("Close player")))
             device.pressBack()
-            assertTrue(device.wait(Until.gone(By.desc("Exit fullscreen")), 5000))
+            assertTrue(device.wait(Until.gone(By.desc("Show player options")), 5000))
             scenario.onActivity { assertTrue(callbackInvoked) }
-            assertNotNull(device.findObject(By.desc("Close player")))
+            assertNotNull(device.wait(Until.findObject(By.desc("Close player")), 5000))
             device.pressBack()
             device.wait(Until.gone(By.desc("Close player")), 5000)
             assertEquals(androidx.lifecycle.Lifecycle.State.DESTROYED, scenario.state)
         }
     }
 
-    @Test fun nativeFullscreenFillsWindowAndReturnsWithoutReload() {
-        launch().use { scenario ->
-            val expand = device.wait(Until.findObject(By.desc("Enter fullscreen")), 10000)
-            assertNotNull(expand)
+    @Test fun providerFullscreenFillsWindowAndReentersWithoutReload() {
+        device.setOrientationNatural()
+        try { launch().use { scenario ->
+            assertNotNull(device.wait(Until.findObject(By.desc("Close player")), 10000))
+            assertNull("Sports uses the embedded video's own fullscreen control", device.findObject(By.desc("Enter fullscreen")))
             var original: WebView? = null
             scenario.onActivity { original = web(it.window.decorView) }
-            expand.click()
-            assertNotNull(device.wait(Until.findObject(By.desc("Exit fullscreen")), 10000))
-            device.wait(Until.findObject(By.text("Got it")), 6000)?.click()
-            device.waitForIdle()
-            scenario.onActivity { activity ->
-                val player = web(activity.window.decorView)!!
-                assertSame(original, player)
-                assertEquals(activity.window.decorView.width, player.width)
-                assertEquals(activity.window.decorView.height, player.height)
+            repeat(2) {
+                var video: FrameLayout? = null
+                var hidden = false
+                scenario.onActivity { activity ->
+                    video = FrameLayout(activity)
+                    original!!.webChromeClient!!.onShowCustomView(video!!, WebChromeClient.CustomViewCallback { hidden = true })
+                }
+                assertNotNull(device.wait(Until.findObject(By.desc("Show player options")), 5000))
+                device.wait(Until.findObject(By.text("Got it")), 1000)?.click()
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity { activity ->
+                    assertSame(original, web(activity.window.decorView))
+                    assertEquals(activity.window.decorView.width, video!!.width)
+                    assertEquals(activity.window.decorView.height, video!!.height)
+                }
+                device.pressBack()
+                assertNotNull(device.wait(Until.findObject(By.desc("Close player")), 10000))
+                scenario.onActivity { assertTrue(hidden); assertSame(original, web(it.window.decorView)) }
             }
-            device.pressBack()
-            assertNotNull(device.wait(Until.findObject(By.desc("Close player")), 10000))
-            scenario.onActivity { assertSame(original, web(it.window.decorView)) }
-        }
+        } } finally { device.setOrientationNatural(); device.unfreezeRotation() }
     }
 
     @Test fun fullscreenControlsFadeAndZoomCanBeReset() {

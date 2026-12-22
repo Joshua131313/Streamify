@@ -6,10 +6,10 @@
     "tv": "https://play.xpass.top/e/tv/{id}/{season}/{episode}"
   },
   {
-    "movie": "https://vidy.st/movie/{id}?color=FFFF",
+    "movie": "https://www.vidy.st/movie/{id}?color=FF454F&autoplay=true",
     "label": "Vidy",
     "id": "vidy",
-    "tv": "https://vidy.st/tv/{id}/{season}/{episode}?color=FFFF"
+    "tv": "https://www.vidy.st/tv/{id}/{season}/{episode}?color=FF454F&autoplay=true"
   },
   {
     "movie": "https://bingr.one/watch/movie/{id}",
@@ -60,10 +60,10 @@
     "tv": "https://stellar.rip/en/watch/embed/tv/{id}-{season}-{episode}"
   },
   {
-    "movie": "https://framextv.tech/embed/movie/{id}?autoplay=1",
+    "movie": "https://framextv.app/embed/movie/{id}?autoplay=1",
     "label": "FrameX",
     "id": "framex",
-    "tv": "https://framextv.tech/embed/tv/{id}/{season}/{episode}?autoplay=1"
+    "tv": "https://framextv.app/embed/tv/{id}/{season}/{episode}?autoplay=1"
   },
   {
     "movie": "https://www.zxcstream.xyz/player/movie/{id}",

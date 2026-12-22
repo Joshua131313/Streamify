@@ -35,24 +35,28 @@ fun CategoryScreen(vm: StreamifyViewModel, type: MediaType) {
     var menu by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val context = LocalContext.current
-    val genres by produceState<List<Pair<String, String>>>(emptyList(), type) {
+    val genres by produceState<List<Pair<String, String>>>(emptyList(), type, vm.catalogRevision) {
         value = if (type == MediaType.ANIME) listOf("Action", "Adventure", "Comedy", "Drama", "Fantasy", "Romance", "Sci-Fi", "Sports", "Thriller").map { it to it }
         else try { vm.repository.genres(type).map { it.id.toString() to it.name } } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
     }
     val tint = when (type) { MediaType.MOVIE -> Color(0xFF23352D); MediaType.TV -> Color(0xFF24344E); MediaType.ANIME -> Color(0xFF452C4E) }
-    val gridKey = "category-grid:${type.name}:$category"
+    val gridKey = "category-grid:${type.name}:$category:${vm.catalogRevision}"
     var grid by remember(gridKey) { mutableStateOf(vm.discoveryCache[gridKey]?.data) }
     var loading by remember(gridKey) { mutableStateOf(false) }
     var error by remember(gridKey) { mutableStateOf<String?>(null) }
     var retry by remember(gridKey) { mutableIntStateOf(0) }
+    var handledEmptyRetry by remember(gridKey) { mutableIntStateOf(0) }
+    var autoBlocked by remember(gridKey) { mutableStateOf(false) }
     val nearEnd by remember { derivedStateOf {
         (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 4
     } }
     LaunchedEffect(gridKey, nearEnd, retry, grid?.page) {
-        if (!nearEnd || loading || error != null || (grid != null && grid!!.page >= grid!!.pages)) return@LaunchedEffect
+        if (!nearEnd || loading || error != null || (grid != null && grid!!.page >= grid!!.pages) || ((autoBlocked || grid?.items?.isEmpty() == true) && retry <= handledEmptyRetry)) return@LaunchedEffect
         loading = true
+        handledEmptyRetry = retry
         try {
             val next = categoryPage(vm, type, category, false, (grid?.page ?: 0) + 1)
+            autoBlocked = next.items.isEmpty()
             grid = next.copy(items = (grid?.items.orEmpty() + next.items).distinctBy { it.key })
             vm.discoveryCache[gridKey] = LoadState(grid)
         } catch (e: CancellationException) { throw e }
@@ -61,13 +65,13 @@ fun CategoryScreen(vm: StreamifyViewModel, type: MediaType) {
     }
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint, Canvas), endY = 1200f))) {
         Box(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp)) {
-            FilledTonalIconButton(onClick = { vm.tab = "Home" }, modifier = Modifier.align(Alignment.CenterStart)) {
+            FilledTonalIconButton(onClick = hapticClick { vm.tab = "Home" }, modifier = Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to home")
             }
             Text(title, Modifier.align(Alignment.Center), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Row(Modifier.align(Alignment.CenterEnd)) {
         com.streamify.app.downloads.DownloadsToolbarButton()
-            IconButton(onClick = { vm.browse(type); vm.mediaSearchRequest++; vm.tab = "Browse" }) {
+            IconButton(onClick = hapticClick { vm.browse(type); vm.openMediaSearch() }) {
                 Icon(Icons.Rounded.Search, "Search $title")
             }
             }
@@ -76,13 +80,13 @@ fun CategoryScreen(vm: StreamifyViewModel, type: MediaType) {
             item(key = "categories") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Box {
-                        Button(onClick = { menu = true }, shape = CircleShape, colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = .16f), contentColor = Color.White)) {
+                        Button(onClick = hapticClick { menu = true }, shape = CircleShape, colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = .16f), contentColor = Color.White)) {
                             Text(genres.firstOrNull { it.first == category }?.second ?: "Categories")
                             Spacer(Modifier.width(12.dp)); Icon(Icons.Rounded.ExpandMore, null)
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("All $title") }, onClick = { category = ""; menu = false })
-                            genres.forEach { (id, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { category = id; menu = false }) }
+                            DropdownMenuItem(text = { Text("All $title") }, onClick = hapticClick { category = ""; menu = false })
+                            genres.forEach { (id, label) -> DropdownMenuItem(text = { Text(label) }, onClick = hapticClick { category = id; menu = false }) }
                         }
                     }
                 }
@@ -105,7 +109,7 @@ fun CategoryScreen(vm: StreamifyViewModel, type: MediaType) {
                 CategoryFeed(vm, type, category, true) { media -> MediaShelf("Top rated $title", media) { vm.selected = it } }
             }
             item(key = "explore-heading") { Text("Explore $title", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-            items(grid?.items.orEmpty().chunked(3), key = { "grid:${it.first().key}" }) { row ->
+            items(grid?.items.orEmpty().filter { it.releasedForBrowsing() }.chunked(3), key = { "grid:${it.first().key}" }) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { media -> MediaPoster(media, { vm.selected = media }, Modifier.weight(1f), roomy = true) }
                     repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -114,7 +118,11 @@ fun CategoryScreen(vm: StreamifyViewModel, type: MediaType) {
             item(key = "grid-status") {
                 if (loading) Loading()
                 error?.let { ErrorBanner(it) { error = null; retry++ } }
-                if (grid?.items?.isEmpty() == true && !loading) Text("No titles found in this category.", Modifier.padding(20.dp), color = Muted)
+                if (grid?.items?.isEmpty() == true && !loading) {
+                    Text("No released titles on this page.", Modifier.padding(20.dp), color = Muted)
+                }
+                if ((autoBlocked || grid?.items?.isEmpty() == true) && !loading && error == null && grid != null && grid!!.page < grid!!.pages)
+                    SecondaryButton(onClick = { retry++ }) { Text("Load more") }
             }
             item { Text(if (type == MediaType.ANIME) "Anime catalog by AniList" else "Film and series data by TMDB", Modifier.padding(horizontal = 20.dp), color = Muted, style = MaterialTheme.typography.labelSmall) }
         }
@@ -123,7 +131,7 @@ fun CategoryScreen(vm: StreamifyViewModel, type: MediaType) {
 
 @Composable
 private fun CategoryFeed(vm: StreamifyViewModel, type: MediaType, genre: String, rated: Boolean, content: @Composable (List<Media>) -> Unit) {
-    val key = "category:${type.name}:$genre:$rated:${vm.store.tmdbKey.hashCode()}"
+    val key = "category:${type.name}:$genre:$rated:${vm.catalogRevision}"
     var retry by remember { mutableIntStateOf(0) }
     val state by produceState(vm.discoveryCache[key] ?: LoadState<MediaPage>(loading = true), key, retry) {
         value = vm.discoveryCache[key] ?: LoadState(loading = true)
@@ -137,12 +145,12 @@ private fun CategoryFeed(vm: StreamifyViewModel, type: MediaType, genre: String,
     Column {
         if (state.loading) Loading()
         state.error?.let { ErrorBanner(it) { retry++ } }
-        state.data?.items?.let { if (it.isEmpty()) Text("No titles in this category yet.", Modifier.padding(20.dp), color = Muted) else content(it) }
+        state.data?.items?.filter { it.releasedForBrowsing() }?.let { if (it.isEmpty()) Text("No titles in this category yet.", Modifier.padding(20.dp), color = Muted) else content(it) }
     }
 }
 
 private suspend fun categoryPage(vm: StreamifyViewModel, type: MediaType, genre: String, rated: Boolean, page: Int): MediaPage {
-    val key = "category-page:${type.name}:$genre:$rated:$page"
+    val key = "category-page:${type.name}:$genre:$rated:$page:${vm.catalogRevision}"
     vm.discoveryCache[key]?.data?.let { return it }
     val result = if (type == MediaType.ANIME) AnimeCatalog.catalog(page, "", rated, genre.ifBlank { null })
     else if (genre.isBlank()) vm.repository.catalog("${type.path}/${if (rated) "top_rated" else "popular"}", type, page = page)

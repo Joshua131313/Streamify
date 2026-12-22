@@ -23,5 +23,18 @@ fun webTeamAbbreviation(league: League, abbreviation: String): String {
         else -> value
     }
 }
-fun teamCloudKey(league: League, abbreviation: String) = "${league.name}:${webTeamAbbreviation(league, abbreviation)}"
-fun chatRoomId(game: Game) = "${webTeamAbbreviation(game.league, game.away.abbreviation)}-${webTeamAbbreviation(game.league, game.home.abbreviation)}"
+fun teamCloudKey(league: League, abbreviation: String): String {
+    val value = webTeamAbbreviation(league, abbreviation)
+    return "${league.name}:${if (league == League.TENNIS) encode(value) else value}"
+}
+fun chatRoomId(game: Game): String {
+    if (game.league.isCollegeBasketball) {
+        require(game.id.matches(Regex("[0-9]{1,32}"))) { "Invalid college basketball game identity" }
+        return "${game.league.name}-${game.id}"
+    }
+    if (game.league == League.TENNIS) {
+        require(game.id.matches(Regex("(?:espn-(?:atp|wta)-|challenger-)[0-9]{1,18}"))) { "Invalid tennis match identity" }
+        return "TENNIS-${game.id.uppercase(Locale.ROOT)}"
+    }
+    return "${webTeamAbbreviation(game.league, game.away.abbreviation)}-${webTeamAbbreviation(game.league, game.home.abbreviation)}"
+}

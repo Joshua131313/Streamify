@@ -1,0 +1,436 @@
+{
+  "events": [
+    {
+      "id": "232-2026",
+      "name": "Guangzhou Open",
+      "venue": {
+        "displayName": "Guangzhou, China PR"
+      },
+      "links": [
+        {
+          "language": "en-US",
+          "rel": [
+            "summary",
+            "desktop",
+            "event"
+          ],
+          "href": "https://www.espn.com/tennis/scoreboard/tournament/_/eventId/232-2026/competitionType/2",
+          "text": "Summary",
+          "shortText": "Summary",
+          "isExternal": false,
+          "isPremium": false,
+          "isHidden": false
+        },
+        {
+          "language": "en-US",
+          "rel": [
+            "bracket",
+            "desktop",
+            "event"
+          ],
+          "href": "https://www.espn.com/tennis/bracket/_/year/2026/tournamentId/232/type/2",
+          "text": "Bracket",
+          "shortText": "Bracket",
+          "isExternal": false,
+          "isPremium": false,
+          "isHidden": false
+        }
+      ],
+      "groupings": [
+        {
+          "grouping": {
+            "id": "2",
+            "slug": "womens-singles",
+            "displayName": "Women's Singles"
+          },
+          "competitions": [
+            {
+              "id": "187136",
+              "uid": "s:850~l:900~e:232-2026~c:187136",
+              "date": "2026-10-24T03:05Z",
+              "startDate": "2026-10-24T03:05Z",
+              "timeValid": true,
+              "recent": false,
+              "status": {
+                "period": 3,
+                "type": {
+                  "id": "3",
+                  "name": "STATUS_FINAL",
+                  "state": "post",
+                  "completed": true,
+                  "description": "Final",
+                  "detail": "Final",
+                  "shortDetail": "Final"
+                }
+              },
+              "venue": {
+                "fullName": "Guangzhou, China PR",
+                "court": "Court 6"
+              },
+              "format": {
+                "regulation": {
+                  "periods": 3
+                }
+              },
+              "notes": [
+                {
+                  "text": "Polina Iatcenko (RUS) bt Alexandra Shubladze (RUS) 6-3 2-6 6-4",
+                  "type": "event"
+                }
+              ],
+              "geoBroadcasts": [],
+              "broadcasts": [],
+              "broadcast": "",
+              "competitors": [
+                {
+                  "id": "10858",
+                  "uid": "s:850~l:900~a:10858",
+                  "type": "athlete",
+                  "order": 2,
+                  "homeAway": "away",
+                  "winner": false,
+                  "linescores": [
+                    {
+                      "value": 3.0,
+                      "winner": false
+                    },
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    },
+                    {
+                      "value": 4.0,
+                      "winner": false
+                    }
+                  ],
+                  "athlete": {
+                    "guid": "3aac91c6-eb93-31e4-9854-95db62382893",
+                    "displayName": "Alexandra Shubladze",
+                    "shortName": "A. Shubladze",
+                    "fullName": "Alexandra Shubladze",
+                    "flag": {
+                      "href": "https://a.espncdn.com/i/teamlogos/countries/500/rus.png",
+                      "alt": "Russia",
+                      "rel": [
+                        "country-flag"
+                      ]
+                    },
+                    "links": [
+                      {
+                        "language": "en-US",
+                        "rel": [
+                          "playercard",
+                          "desktop",
+                          "athlete"
+                        ],
+                        "href": "https://www.espn.com/tennis/player/_/id/10858/alexandra-shubladze",
+                        "text": "Player Card",
+                        "shortText": "Player Card",
+                        "isExternal": false,
+                        "isPremium": false,
+                        "isHidden": false
+                      }
+                    ]
+                  },
+                  "statistics": []
+                },
+                {
+                  "id": "17104",
+                  "uid": "s:850~l:900~a:17104",
+                  "type": "athlete",
+                  "order": 1,
+                  "homeAway": "home",
+                  "winner": true,
+                  "linescores": [
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    },
+                    {
+                      "value": 2.0,
+                      "winner": false
+                    },
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    }
+                  ],
+                  "athlete": {
+                    "guid": "ce0bceff-65f4-3fa5-b7be-8a37ca765955",
+                    "displayName": "Polina Iatcenko",
+                    "shortName": "P. Iatcenko",
+                    "fullName": "Polina Iatcenko",
+                    "flag": {
+                      "href": "https://a.espncdn.com/i/teamlogos/countries/500/rus.png",
+                      "alt": "Russia",
+                      "rel": [
+                        "country-flag"
+                      ]
+                    },
+                    "links": [
+                      {
+                        "language": "en-US",
+                        "rel": [
+                          "playercard",
+                          "desktop",
+                          "athlete"
+                        ],
+                        "href": "https://www.espn.com/tennis/player/_/id/17104/polina-iatcenko",
+                        "text": "Player Card",
+                        "shortText": "Player Card",
+                        "isExternal": false,
+                        "isPremium": false,
+                        "isHidden": false
+                      }
+                    ]
+                  },
+                  "statistics": []
+                }
+              ],
+              "tournamentId": 232,
+              "type": {
+                "id": "2",
+                "text": "Women's Singles",
+                "slug": "womens-singles"
+              },
+              "round": {
+                "id": "11",
+                "displayName": "Qualifying 1st Round"
+              },
+              "wasSuspended": false
+            }
+          ]
+        },
+        {
+          "grouping": {
+            "id": "4",
+            "slug": "womens-doubles",
+            "displayName": "Women's Doubles"
+          },
+          "competitions": [
+            {
+              "id": "185744",
+              "uid": "s:850~l:900~e:232-2026~c:185744",
+              "date": "2026-10-26T04:30Z",
+              "startDate": "2026-10-26T04:30Z",
+              "timeValid": true,
+              "recent": false,
+              "status": {
+                "period": 2,
+                "type": {
+                  "id": "3",
+                  "name": "STATUS_FINAL",
+                  "state": "post",
+                  "completed": true,
+                  "description": "Final",
+                  "detail": "Final",
+                  "shortDetail": "Final"
+                }
+              },
+              "venue": {
+                "fullName": "Guangzhou, China PR",
+                "court": "Court 2"
+              },
+              "format": {
+                "regulation": {
+                  "periods": 3
+                }
+              },
+              "notes": [
+                {
+                  "text": "(1) Mariia Kozyreva (RUS) & Maia Lumsden (GBR) bt Rutuja Bhosale (IND) & Peangtarn Plipuech (THA) 6-3 6-3",
+                  "type": "event"
+                }
+              ],
+              "geoBroadcasts": [],
+              "broadcasts": [],
+              "broadcast": "",
+              "competitors": [
+                {
+                  "id": "3688-2660",
+                  "uid": "s:850~l:900~t:3688-2660",
+                  "type": "team",
+                  "order": 2,
+                  "homeAway": "away",
+                  "winner": false,
+                  "linescores": [
+                    {
+                      "value": 3.0,
+                      "winner": false
+                    },
+                    {
+                      "value": 3.0,
+                      "winner": false
+                    }
+                  ],
+                  "roster": {
+                    "displayName": "Rutuja Bhosale / Peangtarn Plipuech",
+                    "shortDisplayName": "R. Bhosale / P. Plipuech",
+                    "athletes": [
+                      {
+                        "guid": "dc91035e-a780-be71-dd2c-c7efd599ce52",
+                        "displayName": "Rutuja Bhosale",
+                        "shortName": "R. Bhosale",
+                        "fullName": "Rutuja Bhosale",
+                        "flag": {
+                          "href": "https://a.espncdn.com/i/teamlogos/countries/500/ind.png",
+                          "alt": "India",
+                          "rel": [
+                            "country-flag"
+                          ]
+                        },
+                        "links": [
+                          {
+                            "language": "en-US",
+                            "rel": [
+                              "playercard",
+                              "desktop",
+                              "athlete"
+                            ],
+                            "href": "https://www.espn.com/tennis/player/_/id/3688/rutuja-bhosale",
+                            "text": "Player Card",
+                            "shortText": "Player Card",
+                            "isExternal": false,
+                            "isPremium": false,
+                            "isHidden": false
+                          }
+                        ]
+                      },
+                      {
+                        "guid": "44b48d49-eb69-7012-b89b-e419436479ea",
+                        "displayName": "Peangtarn Plipuech",
+                        "shortName": "P. Plipuech",
+                        "fullName": "Peangtarn Plipuech",
+                        "flag": {
+                          "href": "https://a.espncdn.com/i/teamlogos/countries/500/tha.png",
+                          "alt": "Thailand",
+                          "rel": [
+                            "country-flag"
+                          ]
+                        },
+                        "links": [
+                          {
+                            "language": "en-US",
+                            "rel": [
+                              "playercard",
+                              "desktop",
+                              "athlete"
+                            ],
+                            "href": "https://www.espn.com/tennis/player/_/id/2660/peangtarn-plipuech",
+                            "text": "Player Card",
+                            "shortText": "Player Card",
+                            "isExternal": false,
+                            "isPremium": false,
+                            "isHidden": false
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "statistics": []
+                },
+                {
+                  "id": "15341-2397",
+                  "uid": "s:850~l:900~t:15341-2397",
+                  "type": "team",
+                  "order": 1,
+                  "homeAway": "home",
+                  "winner": true,
+                  "curatedRank": {
+                    "current": 1
+                  },
+                  "linescores": [
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    },
+                    {
+                      "value": 6.0,
+                      "winner": true
+                    }
+                  ],
+                  "roster": {
+                    "displayName": "Mariia Kozyreva / Maia Lumsden",
+                    "shortDisplayName": "M. Kozyreva / M. Lumsden",
+                    "athletes": [
+                      {
+                        "guid": "418099e1-e1f7-331f-aa1f-604b035cfbd6",
+                        "displayName": "Mariia Kozyreva",
+                        "shortName": "M. Kozyreva",
+                        "fullName": "Mariia Kozyreva",
+                        "flag": {
+                          "href": "https://a.espncdn.com/i/teamlogos/countries/500/rus.png",
+                          "alt": "Russia",
+                          "rel": [
+                            "country-flag"
+                          ]
+                        },
+                        "links": [
+                          {
+                            "language": "en-US",
+                            "rel": [
+                              "playercard",
+                              "desktop",
+                              "athlete"
+                            ],
+                            "href": "https://www.espn.com/tennis/player/_/id/15341/mariia-kozyreva",
+                            "text": "Player Card",
+                            "shortText": "Player Card",
+                            "isExternal": false,
+                            "isPremium": false,
+                            "isHidden": false
+                          }
+                        ]
+                      },
+                      {
+                        "guid": "2a2b7e82-f0e4-635a-eef7-e6f32efd6c06",
+                        "displayName": "Maia Lumsden",
+                        "shortName": "M. Lumsden",
+                        "fullName": "Maia Lumsden",
+                        "flag": {
+                          "href": "https://a.espncdn.com/i/teamlogos/countries/500/gbr.png",
+                          "alt": "Great Britain",
+                          "rel": [
+                            "country-flag"
+                          ]
+                        },
+                        "links": [
+                          {
+                            "language": "en-US",
+                            "rel": [
+                              "playercard",
+                              "desktop",
+                              "athlete"
+                            ],
+                            "href": "https://www.espn.com/tennis/player/_/id/2397/maia-lumsden",
+                            "text": "Player Card",
+                            "shortText": "Player Card",
+                            "isExternal": false,
+                            "isPremium": false,
+                            "isHidden": false
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "statistics": []
+                }
+              ],
+              "tournamentId": 232,
+              "type": {
+                "id": "4",
+                "text": "Women's Doubles",
+                "slug": "womens-doubles"
+              },
+              "round": {
+                "id": "1",
+                "displayName": "Round 1"
+              },
+              "wasSuspended": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

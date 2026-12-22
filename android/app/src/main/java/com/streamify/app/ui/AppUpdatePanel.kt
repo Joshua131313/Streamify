@@ -45,14 +45,14 @@ fun HomeUpdateNotice(update:UpdateViewModel) {
                 Text("A new Streamify update is ready",style=MaterialTheme.typography.titleSmall)
                 Text("Version ${release.versionName}",color=Muted,style=MaterialTheme.typography.bodySmall)
             }
-            IconButton(onClick={dismissed=release.versionCode}) {Icon(Icons.Rounded.Close,"Dismiss update notice")}
+            IconButton(onClick=hapticClick {dismissed=release.versionCode}) {Icon(Icons.Rounded.Close,"Dismiss update notice")}
         }
         if(update.busy) {
-            LinearProgressIndicator(progress={update.progress},modifier=Modifier.fillMaxWidth(),gapSize=0.dp)
+            LinearProgressIndicator(progress={update.progress},modifier=Modifier.fillMaxWidth(),gapSize=0.dp,drawStopIndicator={})
             Text(update.message,color=Muted,style=MaterialTheme.typography.bodySmall)
         } else if(update.ready!=null) Text("Downloaded and verified. Ready to install.",color=Muted,style=MaterialTheme.typography.bodySmall)
         else Text(update.message,color=Muted,style=MaterialTheme.typography.bodySmall)
-        Button(colors=ButtonDefaults.buttonColors(containerColor=androidx.compose.ui.graphics.Color.White,contentColor=androidx.compose.ui.graphics.Color.Black),onClick={if(update.ready!=null) update.install(context) else update.download()},enabled=!update.busy,modifier=Modifier.fillMaxWidth()) {
+        Button(colors=ButtonDefaults.buttonColors(containerColor=androidx.compose.ui.graphics.Color.White,contentColor=androidx.compose.ui.graphics.Color.Black),onClick=hapticClick {if(update.ready!=null) update.install(context) else update.download()},enabled=!update.busy,modifier=Modifier.fillMaxWidth()) {
             Text(if(update.ready!=null) "Install update" else if(update.busy) "Downloading…" else "Download update")
         }
     }

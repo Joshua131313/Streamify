@@ -6,20 +6,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
 fun SecondaryButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-                    shape: Shape = androidx.compose.foundation.shape.CircleShape, border: BorderStroke? = null,
-                    colors: ButtonColors = ButtonDefaults.buttonColors(),
+                    shape: Shape = RoundedCornerShape(12.dp),
+                    border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .08f)),
+                    colors: ButtonColors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .6f),
+                        disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)),
                     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     content: @Composable RowScope.() -> Unit) {
-    Button(onClick, modifier, enabled, shape = androidx.compose.foundation.shape.CircleShape, border = border,
-        colors = colors.copy(containerColor = Color(0xFF2B2D32), contentColor = Color.White,
-            disabledContainerColor = Color(0xFF23252A), disabledContentColor = Color(0xFF858991)),
+    Button(hapticClick(onClick), modifier.excludeSportsDaySwipe(), enabled, shape = shape, border = border,
+        colors = colors,
         contentPadding = contentPadding) {
         ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp)) { content() }
     }

@@ -2,56 +2,59 @@ package com.streamify.app.ui
 
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.streamify.app.R
 
-/** A brief brand reveal while the real screen loads underneath, never a network gate. */
+/** Continue the native launch mark, then hand off as soon as the first screen is composed. */
 @Composable
 fun LaunchReveal(animate: Boolean, content: @Composable () -> Unit) {
     var finished by rememberSaveable { mutableStateOf(!animate || !ValueAnimator.areAnimatorsEnabled()) }
-    val progress = remember { Animatable(0f) }
+    val opacity = remember { Animatable(1f) }
     LaunchedEffect(Unit) {
         if (!finished) {
-            progress.animateTo(1f, tween(850, easing = FastOutSlowInEasing))
+            // No minimum display time or network gate. Compose also honors the system's
+            // animator duration scale; disabled animations skip this overlay entirely.
+            opacity.animateTo(0f, tween(220, easing = LinearOutSlowInEasing))
             finished = true
         }
     }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().then(if (!finished) Modifier.clearAndSetSemantics { } else Modifier)) { content() }
         if (!finished) {
-            val p = progress.value
-            val fade = ((p - .55f) / .45f).coerceIn(0f, 1f)
             Box(Modifier.fillMaxSize()
-                .graphicsLayer { alpha = 1f - fade }
-                .background(Color(0xFF0B0D10))
+                .graphicsLayer { alpha = opacity.value }
+                .background(colorResource(R.color.streamify_launch_background))
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
                 contentAlignment = Alignment.Center) {
-                Box(Modifier.size(260.dp).graphicsLayer {
-                    alpha = kotlin.math.sin(p * Math.PI).toFloat() * .65f
-                    scaleX = .7f + p * .4f; scaleY = scaleX
-                }.background(Brush.radialGradient(listOf(Color(0x35FF3549), Color.Transparent))))
-                Image(painterResource(R.drawable.streamify_logo), "Streamify",
-                    Modifier.size(112.dp).graphicsLayer {
-                        scaleX = 1f + .08f * p; scaleY = scaleX
-                        translationY = -8.dp.toPx() * fade
-                    })
+                // Keep the mark centered at the same size as the native splash so it
+                // does not jump when Android removes its starting window.
+                Image(painterResource(R.drawable.streamify_logo), null,
+                    Modifier.size(dimensionResource(R.dimen.streamify_launch_logo_size)))
+                Text("STREAMIFY", modifier = Modifier.offset(y = 71.dp), color = Color.White,
+                    fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp,
+                    maxLines = 1)
             }
         }
     }

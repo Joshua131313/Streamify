@@ -24,8 +24,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -40,8 +42,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -52,16 +55,22 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.streamify.app.data.*
 import com.streamify.app.ui.*
+import com.streamify.app.player.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.coroutines.coroutineContext
 
 class PlayerActivity : ComponentActivity() {
     private var pip by mutableStateOf(false)
-    private var playbackActive = false
+    private var playbackActive by mutableStateOf(false)
+    private var sportsRendererDead = false
+    private var sportsRendererGeneration by mutableIntStateOf(0)
     private var suppressAutoPip = false
     private var playbackCommand: ((Boolean) -> Unit)? = null
+    private var sportsDismissGesture: SportsPlayerDismissGesture? = null
+    private var sportsOrigin: SportsPlayerOrigin? = null
     private val pipReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -107,6 +116,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var playerTouch: (() -> Unit)? = null
+    private var cancelEpisodeAutoplay: (() -> Boolean)? = null
     private var playerZoom: ((Float) -> Unit)? = null
     private var pinching = false
     private val scaleDetector by lazy { android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -115,6 +125,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }).apply { isQuickScaleEnabled = false; isStylusScaleEnabled = false } }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (sportsDismissGesture?.handle(event) { super.dispatchTouchEvent(it) } == true) return true
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) playerTouch?.invoke()
         if (playerZoom != null) {
             if (event.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 2) {
@@ -131,9 +142,14 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
+        // Used only by local instrumentation; release always uses the repository.
+        internal var sportsSessionFactoryForTests: ((Game, (Game, String) -> Unit) -> SportsPlayerSession)? = null
+        internal var catalogResolverForTests: (suspend (Media, Int, Int, String, Int) -> CatalogRoute.Native?)? = null
+        internal var catalogFetchForTests: (suspend (String, String?) -> String)? = null
         fun mediaIntent(context: Context, media: Media, season: Int, episode: Int, provider: String) = Intent(context, PlayerActivity::class.java)
             .putExtra("media", media.json().toString()).putExtra("season", season).putExtra("episode", episode).putExtra("provider", if (media.type == MediaType.ANIME) LocalStore(context).animeServerId else provider)
-        fun gameIntent(context: Context, game: Game) = Intent(context, PlayerActivity::class.java).putExtra("game", game)
+        fun gameIntent(context: Context, game: Game, stream: Stream? = null) = Intent(context, PlayerActivity::class.java)
+            .putExtra("game", game).putExtra("sportsSource", stream?.url).putExtra("sportsSourceExplicit", stream != null).putExtra("sportsOrigin", SportsPlayerOrigins.claim(game.key))
         fun streamIntent(context: Context, title: String, url: String, chatRoom: String? = null) = Intent(context, PlayerActivity::class.java).putExtra("title", title).putExtra("url", url).putExtra("chatRoom", chatRoom)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -143,31 +159,53 @@ class PlayerActivity : ComponentActivity() {
         }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
-        val store = LocalStore(this)
+        val store = AccountRepository.get(this).store
         val media = intent.getStringExtra("media")?.let { runCatching { Media.parse(JSONObject(it)) }.getOrNull() }
         @Suppress("DEPRECATION")
         val game = intent.getSerializableExtra("game") as? Game
-        setContent { StreamifyTheme { if (game != null) GamePlayer(store, game) else Player(store, media) } }
+        sportsOrigin = SportsPlayerOrigins.take(intent.getStringExtra("sportsOrigin"), game?.key)
+        setContent { StreamifyTheme {
+            if (media == null) SportsPlayerTheme { if (game != null) GamePlayer(store, game) else Player(store, null) }
+            else Player(store, media)
+        } }
     }
 
     @Composable
     private fun GamePlayer(store: LocalStore, game: Game) {
         val repository = remember { StreamifyRepository(store) }
-        var retry by remember { mutableIntStateOf(0) }
-        val state by produceState(LoadState<List<Stream>>(loading = true), game.key, retry) {
-            value = LoadState(loading = true)
-            try {
-                val sources = kotlinx.coroutines.withTimeoutOrNull(30_000) { repository.streams(game) }
-                value = if (sources == null) LoadState(error = "Finding streams timed out. Please retry.") else LoadState(sources)
-            } catch (failure: Exception) { coroutineContext.ensureActive(); value = LoadState(error = failure.localizedMessage ?: "Streams unavailable.") }
+        val scope = rememberCoroutineScope()
+        val session = remember(game.key) {
+            val selected: (Game, String) -> Unit = { selectedGame, selectedURL ->
+                if (sportsRendererDead) { sportsRendererGeneration++; sportsRendererDead = false }
+                intent.putExtra("game", selectedGame).putExtra("sportsSource", selectedURL).putExtra("sportsSourceExplicit", false)
+            }
+            (if (BuildConfig.DEBUG) sportsSessionFactoryForTests?.invoke(game, selected) else null)
+                ?: SportsPlayerSession.create(repository, game, intent.getStringExtra("sportsSource"), selected, store,
+                    rememberInitialSource = intent.getBooleanExtra("sportsSourceExplicit", false))
         }
-        val streams = state.data.orEmpty()
-        if (streams.isNotEmpty()) Player(store, null, game, streams)
+        val activeGame = session.currentGame
+        val canWatch = rememberSportsCanWatch(activeGame)
+        LaunchedEffect(session, canWatch) { if (canWatch) session.start() }
+        LaunchedEffect(session) {
+            while (true) {
+                if (!pip && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) session.refresh()
+                delay(30_000)
+            }
+        }
+        DisposableEffect(session) { onDispose { session.close() } }
+        val current = session.selection
+        val findingSources = session.loading || (canWatch && current == null && session.error == null)
+        if (current != null) Player(store, null, current.game, current.sources, session)
         else Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
                 ScreenHeading("${game.away.abbreviation} vs ${game.home.abbreviation}", ::finish)
-                if (state.loading) { Loading(); Text("Finding streams…", Modifier.padding(20.dp)) }
-                else Message("No stream available", state.error ?: "Sources usually appear near game time.", "Try again", { retry++ })
+                if (findingSources) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    ConnectionLoading("Opening game", game, "Finding available streams", findingStreams = true)
+                } else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Message("No stream available", session.error ?: "Sources usually appear near game time.",
+                        if (canWatch) "Try again" else null, { scope.launch { session.start() } })
+                    if (canWatch && activeGame.broadcastLinks.isNotEmpty()) SportsBroadcastOptions(activeGame.broadcastLinks)
+                }
             }
         }
     }
@@ -175,11 +213,18 @@ class PlayerActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun Player(store: LocalStore, media: Media?, game: Game? = null, streams: List<Stream> = emptyList()) {
+    private fun Player(store: LocalStore, media: Media?, game: Game? = null, streams: List<Stream> = emptyList(), sports: SportsPlayerSession? = null) {
+        val scope = rememberCoroutineScope()
         var sourceIndex by rememberSaveable { mutableIntStateOf(0) }
         var sourcePicker by remember { mutableStateOf(false) }
         var options by remember { mutableStateOf(false) }
-        var providerId by rememberSaveable { mutableStateOf(intent.getStringExtra("provider") ?: store.serverId) }
+        val catalogMedia = media?.takeUnless { it.type == MediaType.ANIME }
+        var playerMode by rememberSaveable { mutableStateOf(CatalogPlayerMode.saved(store.catalogPlaybackPreference("mode"))) }
+        var providerId by rememberSaveable {
+            val launchProvider = intent.getStringExtra("provider")
+            mutableStateOf(if (catalogMedia == null) launchProvider ?: store.serverId else
+                playerMode.launchProvider(launchProvider, store.catalogPlaybackPreference("provider"), store.serverId))
+        }
         val providers = if (media?.type == MediaType.ANIME) animeServers else store.servers
         val provider = providers.firstOrNull { it.id == providerId } ?: providers.firstOrNull { it.id == store.animeServerId } ?: providers.first()
         var season by rememberSaveable { mutableIntStateOf(intent.getIntExtra("season", 1)) }
@@ -198,7 +243,7 @@ class PlayerActivity : ComponentActivity() {
         if (media?.type == MediaType.ANIME && animeSource.data == null) {
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { finish() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close player") }
+                    IconButton(onClick = hapticClick { finish() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close player") }
                     Text(media.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 }
                 if (animeSource.loading) { Loading(); Text("Finding episode $episode on Anikoto…", color = Muted) }
@@ -215,44 +260,87 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         var preferEmbed by rememberSaveable { mutableStateOf(true) }
-        // Stream providers reject being nested. Restored movie/embed state must never wrap sports.
+        // Movie mode belongs to this screen; sports keeps its independent embed
+        // default below so advertised provider iframes survive source switches.
         val embedded = media != null && media.type != MediaType.ANIME && preferEmbed
-        val url = (if (media?.type == MediaType.ANIME) animeSource.data?.url else media?.let { provider.url(it, season, episode) }) ?: streams.getOrNull(sourceIndex)?.url ?: streams.firstOrNull()?.url ?: intent.getStringExtra("url").orEmpty()
+        val candidates = if (catalogMedia != null) playerMode.candidates(provider.id) else emptyList()
+        var sourceStart by remember(catalogMedia?.key, season, episode, provider.id, generation, playerMode) { mutableIntStateOf(0) }
+        val catalogRoute = if (catalogMedia != null && sourceStart < candidates.size) {
+            key(catalogMedia.key, season, episode, provider.id, generation, playerMode, sourceStart) {
+                val selected by produceState<CatalogRoute?>(null) {
+                    for ((index, id) in candidates.withIndex().drop(sourceStart)) {
+                        val resolver = if (BuildConfig.DEBUG) catalogResolverForTests else null
+                        val stream = try {
+                            if (resolver != null) resolver(catalogMedia, season, episode, id, index)
+                            else resolveCatalogStream(catalogMedia, season, episode, id, index)
+                        }
+                        catch (_: Exception) { coroutineContext.ensureActive(); null }
+                        if (stream != null) { value = stream; return@produceState }
+                    }
+                    value = CatalogRoute.Original
+                }
+                selected
+            }
+        } else CatalogRoute.Original
+        val native = catalogRoute as? CatalogRoute.Native
+        var nativeFill by remember(native) { mutableStateOf(false) }
+        val url = (if (media?.type == MediaType.ANIME) animeSource.data?.url else media?.let { provider.url(it, season, episode) }) ?: sports?.selection?.url ?: streams.getOrNull(sourceIndex)?.url ?: streams.firstOrNull()?.url ?: intent.getStringExtra("url").orEmpty()
+        val sourceLabel = providers.firstOrNull { it.id == native?.provider }?.label ?: provider.label
         val title = media?.title ?: game?.let { "${it.away.abbreviation} vs ${it.home.abbreviation}" } ?: intent.getStringExtra("title").orEmpty()
+        var sportsDirect by remember(url, game?.key) { mutableStateOf(false) }
         var error by remember(url, generation, embedded) { mutableStateOf<String?>(null) }
-        var loading by remember(url, generation, embedded) { mutableStateOf(true) }
+        var loading by remember(url, generation, embedded, catalogRoute) { mutableStateOf(true) }
         var slow by remember(url, generation, embedded) { mutableStateOf(false) }
         var hasPlayed by remember(url, generation, embedded) { mutableStateOf(false) }
         var fullscreen by remember { mutableStateOf<View?>(null) }
         var expanded by remember { mutableStateOf(false) }
-        val immersive = expanded || fullscreen != null
+        val manualFullscreen = expanded || fullscreen != null
+        val sportsLandscape = media == null && androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val catalogFullscreen = catalogMedia != null && catalogRoute != CatalogRoute.Original
+        val immersive = manualFullscreen || sportsLandscape || catalogFullscreen
+        var sportsOptionsOpen by remember { mutableStateOf(false) }
         var zoom by remember(url) { mutableFloatStateOf(1f) }
         var fill by remember(url) { mutableStateOf<VideoFill?>(null) }
         var videoSize by remember { mutableStateOf(IntSize.Zero) }
         var controlsVisible by remember { mutableStateOf(true) }
         var interaction by remember { mutableIntStateOf(0) }
-        LaunchedEffect(immersive, interaction) {
-            controlsVisible = true
-            if (immersive) { delay(3_000); controlsVisible = false }
-        }
-        DisposableEffect(immersive) {
-            playerTouch = { interaction++ }
-            playerZoom = if (immersive) ({ factor: Float -> fill = null; zoom = (zoom * factor).coerceIn(1f, 4f); interaction++ }) else null
+        LaunchedEffect(sportsLandscape) {sportsOptionsOpen=false;interaction++}
+        DisposableEffect(immersive, catalogFullscreen) {
+            playerTouch = if (catalogFullscreen) null else ({ interaction++ })
+            playerZoom = if (immersive && !catalogFullscreen) ({ factor: Float -> fill = null; zoom = (zoom * factor).coerceIn(1f, 4f); interaction++ }) else null
             onDispose { playerTouch = null; playerZoom = null; pinching = false }
         }
         val originalOrientation = remember { requestedOrientation }
         var callback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
         var dead by remember(url, generation, embedded) { mutableStateOf(false) }
+        val currentDead by rememberUpdatedState(dead)
         var picker by remember { mutableStateOf(false) }
         var chatOpen by remember { mutableStateOf(false) }
-        val chatRoom = game?.let(::chatRoomId) ?: intent.getStringExtra("chatRoom")
+        val chatRoom = if (game != null) runCatching { chatRoomId(game) }.getOrNull() else intent.getStringExtra("chatRoom")
         var pickerSeason by remember { mutableIntStateOf(season) }
-        val repo = remember { StreamifyRepository(store) }
-        var playbackEnded by remember(media?.key,season,episode,url,generation) {mutableStateOf(false)}
-        var playbackPosition by remember(url,generation) {mutableDoubleStateOf(0.0)}
-        var playbackDuration by remember(url,generation) {mutableDoubleStateOf(0.0)}
+        val repo = remember {
+            val fetch = if (BuildConfig.DEBUG) catalogFetchForTests else null
+            if (fetch != null) StreamifyRepository(store, fetch = fetch) else StreamifyRepository(store)
+        }
+        val segments by key(catalogMedia?.key, season, episode, catalogFullscreen) {
+            produceState<EpisodeSegments?>(null) {
+                if (catalogFullscreen && catalogMedia?.type == MediaType.TV) value = repo.episodeSegments(catalogMedia.id, season, episode)
+            }
+        }
+        var playbackEnded by remember(media?.key,season,episode,url,generation,catalogRoute) {mutableStateOf(false)}
+        var playbackPosition by remember(media?.key,season,episode) {mutableDoubleStateOf(0.0)}
+        var playbackDuration by remember(media?.key,season,episode) {mutableDoubleStateOf(0.0)}
+        var catalogPlaybackKnown by remember(media?.key,season,episode,url,generation,catalogRoute) {mutableStateOf(false)}
+        val episodeAutoplayState = remember(media?.key, season, episode) { com.streamify.app.downloads.EpisodeAutoplayState() }
+        val chromePlayback = if(native==null && !catalogPlaybackKnown) null else playbackActive
+        val catalogIdle = media == null || com.streamify.app.downloads.playerChromeCanAutoHide(chromePlayback, loading, playbackEnded, picker || sourcePicker)
+        LaunchedEffect(immersive, interaction, sportsOptionsOpen, picker, sourcePicker, catalogIdle, catalogFullscreen) {
+            if (catalogFullscreen) return@LaunchedEffect
+            controlsVisible = true
+            if (immersive && !sportsOptionsOpen && catalogIdle) { delay(3_000); controlsVisible = false }
+        }
         var nextRetry by remember { mutableIntStateOf(0) }
-        val nextState by produceState<LoadState<NextEpisode>>(LoadState(loading=true),media?.key,season,episode,nextRetry,generation) {
+        val nextState by key(media?.key, season, episode) { produceState<LoadState<NextEpisode>>(LoadState(loading=true),nextRetry,generation) {
             value=LoadState(loading=true)
             if(media!=null && media.type!=MediaType.MOVIE) {
                 try { value=LoadState(data=retryEpisodeLookup {repo.nextEpisode(media,season,episode)}) }
@@ -261,11 +349,18 @@ class PlayerActivity : ComponentActivity() {
                     value=LoadState(error="Couldn't load the next episode. Tap Next Episode to retry.")
                 }
             } else value=LoadState()
-        }
+        } }
         val nextEpisode=nextState.data
         fun playNextEpisode() {
             val next=nextEpisode
             if(next!=null && media!=null) {
+                if (native != null) {
+                    // Keep the same window, orientation and profile when changing episodes.
+                    season = next.season
+                    episode = next.episode
+                    pickerSeason = next.season
+                    return
+                }
                 suppressAutoPip=true
                 configurePip(false)
                 startActivity(mediaIntent(this@PlayerActivity,media,next.season,next.episode,provider.id))
@@ -281,10 +376,16 @@ class PlayerActivity : ComponentActivity() {
         val nextEnabled=nextEpisode!=null || nextState.error!=null
         val endHidden by rememberUpdatedState(pip || picker || sourcePicker)
         val endControls by rememberUpdatedState(controlsVisible)
-        LaunchedEffect(nextEpisode,media?.key,season,episode,url,generation) {
-            if(nextEpisode!=null) {
-                val overlay=com.streamify.app.downloads.EpisodeEndOverlay(this@PlayerActivity,::playNextEpisode)
-                try {while(true) {overlay.update(playbackPosition,playbackDuration,playbackEnded,endHidden,endControls);delay(250)}} finally {overlay.close()}
+        val currentPlayNextEpisode by rememberUpdatedState(::playNextEpisode)
+        LaunchedEffect(nextEpisode,media?.key,season,episode,catalogFullscreen) {
+            if(nextEpisode!=null && !catalogFullscreen) {
+                val overlay=com.streamify.app.downloads.EpisodeEndOverlay(this@PlayerActivity,episodeAutoplayState) {currentPlayNextEpisode()}
+                val cancelTap:()->Boolean=overlay::cancelFromVideoTap
+                cancelEpisodeAutoplay=cancelTap
+                try {while(true) {overlay.update(playbackPosition,playbackDuration,playbackEnded,endHidden,endControls);delay(250)}} finally {
+                    if(cancelEpisodeAutoplay===cancelTap) cancelEpisodeAutoplay=null
+                    overlay.close()
+                }
             }
         }
         LaunchedEffect(playbackEnded) {
@@ -303,17 +404,11 @@ class PlayerActivity : ComponentActivity() {
                 try {kotlinx.coroutines.awaitCancellation()} finally {dialog.dismiss()}
             }
         }
-        val details by produceState<Details?>(null, media?.key) {
-            if (media != null && media.type != MediaType.MOVIE) try { value = repo.details(media) } catch (_: Exception) { coroutineContext.ensureActive() }
-        }
-        val episodes by produceState<List<Episode>>(emptyList(), media?.key, season, pickerSeason, picker) {
-            value = emptyList()
-            if (media != null && media.type != MediaType.MOVIE) try { value = repo.episodes(media.id, if (picker) pickerSeason else season, media.type) } catch (_: Exception) { coroutineContext.ensureActive() }
-        }
         fun leaveFullscreen() {
             expanded = false
             zoom = 1f
             fill = null
+            nativeFill = false
             val oldCallback = callback
             callback = null
             (fullscreen?.parent as? ViewGroup)?.removeView(fullscreen)
@@ -321,15 +416,32 @@ class PlayerActivity : ComponentActivity() {
             oldCallback?.onCustomViewHidden()
         }
         fun close() { configurePip(false); leaveFullscreen(); finish() }
-        fun retry() { leaveFullscreen(); generation++ }
+        fun retry() { leaveFullscreen(); if (media == null && sportsRendererDead) { sportsRendererGeneration++; sportsRendererDead = false }; generation++ }
+        fun selectPlayerMode(mode: CatalogPlayerMode) {
+            if (mode == playerMode && (mode != CatalogPlayerMode.STREAMIFY || catalogFullscreen)) return
+            leaveFullscreen()
+            if (mode == playerMode) generation++
+            if (mode != playerMode || provider.id !in CatalogPlayerMode.providers) {
+                if (store.catalogPlaybackPreference(playerMode.providerPreference) == null &&
+                    (playerMode == CatalogPlayerMode.ORIGINAL || provider.id in CatalogPlayerMode.providers)) {
+                    store.setCatalogPlaybackPreference(playerMode.providerPreference, provider.id)
+                }
+                val remembered = store.catalogPlaybackPreference(mode.providerPreference)
+                    ?.takeIf { id -> providers.any { it.id == id } }
+                providerId = mode.providerWhenSwitching(provider.id, remembered, store.catalogPlaybackPreference("lastNative"))
+            }
+            playerMode = mode
+            store.rememberCatalogPlayback(mode.name, mode.providerPreference, providerId)
+        }
         LaunchedEffect(url, generation, embedded) { delay(20_000); slow = true }
         LaunchedEffect(media?.key, season, episode) {
             media?.let { item -> AccountRepository.get(this@PlayerActivity).record(item, season, episode) }
         }
-        DisposableEffect(immersive, pip) {
+        DisposableEffect(immersive, pip, manualFullscreen, catalogFullscreen) {
             val bars = WindowCompat.getInsetsController(window, window.decorView)
+            if (media == null) { bars.isAppearanceLightStatusBars = false; bars.isAppearanceLightNavigationBars = false }
             // WebView can register its own Back callback. Native fullscreen must exit first.
-            val fullscreenBack = if (immersive && android.os.Build.VERSION.SDK_INT >= 33) {
+            val fullscreenBack = if (manualFullscreen && android.os.Build.VERSION.SDK_INT >= 33) {
                 android.window.OnBackInvokedCallback { leaveFullscreen() }.also {
                     onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, it)
                 }
@@ -337,7 +449,7 @@ class PlayerActivity : ComponentActivity() {
             if (immersive || pip) {
                 bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 bars.hide(WindowInsetsCompat.Type.systemBars())
-                if (!pip) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                if (!pip) requestedOrientation = if(manualFullscreen || catalogFullscreen) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else originalOrientation
             } else {
                 bars.show(WindowInsetsCompat.Type.systemBars())
                 requestedOrientation = originalOrientation
@@ -350,11 +462,24 @@ class PlayerActivity : ComponentActivity() {
         }
         val accounts = remember { AccountRepository.get(this@PlayerActivity) }
         val progressOwner = remember(media?.key, season, episode) { accounts.auth.currentUser?.takeUnless { it.isAnonymous }?.uid }
+        val progressProfileContext = remember(media?.key, season, episode) { accounts.store.profileContext }
         val progress = remember(media?.key, season, episode) {
-            media?.let { item -> PlaybackCheckpoint(History(item, season, episode), save = { entry, cloud -> accounts.savePlayback(entry, progressOwner, cloud) }) }
+            media?.let { item -> PlaybackCheckpoint(History(item, season, episode), save = { entry, cloud -> accounts.savePlayback(entry, progressOwner, cloud, progressProfileContext) }) }
+        }
+        fun resumePosition(): Double {
+            val history = accounts.store.history.firstOrNull { it.media.key == media?.key && it.season == season && it.episode == episode }
+            return progress?.resumePosition(history) ?: 0.0
         }
         // Native fullscreen also works when a provider's own button is unavailable.
-        val web = remember(url, generation, embedded) {
+        val web = if (media == null) rememberSportsWebView(this, url, generation, sportsRendererGeneration,
+            SportsWebEvents(loading = { loading = it }, error = { error = it }, rendererGone = { dead = true; sportsRendererDead = true },
+                fullscreen = { view, customCallback ->
+                    if (fullscreen != null) customCallback.onCustomViewHidden()
+                    else { fullscreen = view; callback = customCallback }
+                }, exitFullscreen = ::leaveFullscreen,
+                playing = { playing -> if (playing) hasPlayed = true; configurePip(playing) },
+                command = { playbackCommand = it }), direct = sportsDirect)
+        else if (catalogRoute == CatalogRoute.Original) remember(url, generation, embedded, season, episode) {
             WebView(this).apply {
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 setBackgroundColor(android.graphics.Color.BLACK)
@@ -378,7 +503,6 @@ class PlayerActivity : ComponentActivity() {
                 if (media != null && progress != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     val origin = Uri.parse(url).let { "${it.scheme}://${it.authority}" }
                     val allowed = setOf(origin)
-                    val previous = accounts.store.history.firstOrNull { it.media.key == media.key && it.season == season && it.episode == episode }
                     WebViewCompat.addWebMessageListener(this, "StreamifyProgress", allowed) { _, message, sourceOrigin, _, _ ->
                         if (sourceOrigin.toString().trimEnd('/') == origin && !dead) {
                             val raw = runCatching { message.data }.getOrNull()
@@ -390,19 +514,43 @@ class PlayerActivity : ComponentActivity() {
                             }
                         }
                     }
-                    WebViewCompat.addDocumentStartJavaScript(this, playbackProgressScript(previous?.takeIf { it.resumable }?.positionSeconds ?: 0.0), allowed)
+                    WebViewCompat.addDocumentStartJavaScript(this, playbackProgressScript(resumePosition()), allowed)
                 }
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     val origin = Uri.parse(url).let { "${it.scheme}://${it.authority}" }
                     WebViewCompat.addWebMessageListener(this, "StreamifyPlaybackState", setOf(origin)) { _, message, sourceOrigin, _, reply ->
                         if (!dead && sourceOrigin.toString().trimEnd('/') == origin) {
                             playbackCommand = { play -> runCatching { reply.postMessage(if (play) "play" else "pause") } }
-                            when (message.data) { "playing" -> { hasPlayed = true; configurePip(true) }; "paused" -> configurePip(false) }
+                            when (message.data) {
+                                "playing" -> { catalogPlaybackKnown=true;hasPlayed = true; configurePip(true) }
+                                "paused" -> { catalogPlaybackKnown=true;configurePip(false) }
+                                "video-tap" -> { cancelEpisodeAutoplay?.invoke(); interaction++ }
+                            }
                         }
                     }
                     WebViewCompat.addDocumentStartJavaScript(this, """
                         (() => {
                           let last = '';
+                          let surfacePointer = null;
+                          const controls = 'button,a,input,select,textarea,[role="button"],[role="slider"],[contenteditable="true"],.jw-controlbar,.jw-display-icon-container,.vjs-control,.plyr__controls';
+                          document.addEventListener('pointerdown', event => {
+                            surfacePointer = event.isTrusted && event.isPrimary && event.button === 0 &&
+                              !(event.target instanceof Element && event.target.closest(controls))
+                              ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
+                          }, true);
+                          document.addEventListener('pointercancel', () => { surfacePointer = null; }, true);
+                          document.addEventListener('pointerup', event => {
+                            const start = surfacePointer; surfacePointer = null;
+                            if (!event.isTrusted || !start || start.id !== event.pointerId ||
+                                Math.abs(event.clientX - start.x) > 10 || Math.abs(event.clientY - start.y) > 10 ||
+                                (event.target instanceof Element && event.target.closest(controls))) return;
+                            const onVideo = Array.from(document.querySelectorAll('video')).some(video => {
+                              const box = video.getBoundingClientRect();
+                              return video.readyState >= 2 && box.width > 0 && box.height > 0 &&
+                                event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+                            });
+                            if (onVideo) window.StreamifyPlaybackState.postMessage('video-tap');
+                          }, true);
                           window.StreamifyPlaybackState.onmessage = event => {
                             if (event.data !== 'play' && event.data !== 'pause') return;
                             const videos = Array.from(document.querySelectorAll('video'));
@@ -468,13 +616,13 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
             }
-        }
+        } else null
         fun snapToFill() {
             interaction++
             if (fill != null || zoom > 1.01f) { fill = null; zoom = 1f; return }
             if (dead) return
             val nativeFullscreen = fullscreen != null
-            web.evaluateJavascript(videoGeometryScript) { result ->
+            web?.evaluateJavascript(videoGeometryScript) { result ->
                 if (isFinishing || isDestroyed) return@evaluateJavascript
                 val transform = runCatching {
                     val geometry = JSONObject(result)
@@ -495,8 +643,9 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         DisposableEffect(web) {
+            if (web == null) return@DisposableEffect onDispose {}
             val observer = LifecycleEventObserver { _, event ->
-                if (!dead) {
+                if (!currentDead) {
                     if (event == Lifecycle.Event.ON_PAUSE) progress?.flush()
                     if (event == Lifecycle.Event.ON_STOP && !isInPictureInPictureMode) web.onPause()
                     if (event == Lifecycle.Event.ON_RESUME) { web.onResume(); suppressAutoPip = false; configurePip(playbackActive) }
@@ -506,31 +655,98 @@ class PlayerActivity : ComponentActivity() {
             onDispose {
                 playbackCommand = null; configurePip(false); lifecycle.removeObserver(observer); progress?.flush(); leaveFullscreen()
                 (web.parent as? ViewGroup)?.removeView(web)
-                if (!dead) web.stopLoading()
+                if (!currentDead) runCatching { web.stopLoading() }
                 web.destroy()
             }
         }
-        BackHandler { if (immersive) leaveFullscreen() else close() }
+        BackHandler { if (manualFullscreen) leaveFullscreen() else close() }
+        val cardGesture = remember { SportsPlayerDismissGesture(this@PlayerActivity) }
+        DisposableEffect(media, cardGesture) {
+            if (media == null) sportsDismissGesture = cardGesture
+            onDispose { if (sportsDismissGesture === cardGesture) sportsDismissGesture = null }
+        }
+        SportsPlayerCardPresentation(sportsOrigin?.takeIf { it.gameKey == game?.key }, cardGesture,
+            enabled = media == null && !pip && !manualFullscreen && !chatOpen, dismiss = ::close) {
         Surface(color = Canvas) {
             Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().then(if (immersive || pip) Modifier else Modifier.systemBarsPadding())) {
+                if (immersive && !pip && media == null) {
+                    AnimatedVisibility(visible = controlsVisible || sportsOptionsOpen, enter = fadeIn(), exit = fadeOut()) {
+                        Row(Modifier.fillMaxWidth().displayCutoutPadding().padding(6.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (sportsOptionsOpen) {
+                                IconButton(onClick = hapticClick(::close), modifier = Modifier.size(44.dp)) {
+                                    Icon(Icons.Rounded.Close, "Close player", tint = Color.White)
+                                }
+                                if (sports != null) SportsGameSelect(sports, Modifier.weight(1f))
+                                SportsSourceSelect(streams, url, sports?.switchingKey == null, Modifier.weight(1f)) { source ->
+                                    leaveFullscreen()
+                                    if (sports != null) sports.chooseSource(source) else sourceIndex = streams.indexOf(source).coerceAtLeast(0)
+                                }
+                                if (chatRoom != null) IconButton(onClick = hapticClick { chatOpen = true }, modifier = Modifier.size(44.dp)) {
+                                    Icon(Icons.Rounded.ChatBubbleOutline, "Game chat", tint = Color.White, modifier = Modifier.size(21.dp))
+                                }
+                                IconButton(onClick = hapticClick { com.streamify.app.ui.openCastToTv(this@PlayerActivity) }, modifier = Modifier.size(44.dp)) {
+                                    Icon(Icons.Rounded.Cast, "Cast to TV", tint = Color.White, modifier = Modifier.size(21.dp))
+                                }
+                                IconButton(onClick = hapticClick(::enterPip), modifier = Modifier.size(44.dp)) {
+                                    Icon(Icons.Rounded.PictureInPictureAlt, "Picture-in-picture", tint = Color.White, modifier = Modifier.size(21.dp))
+                                }
+                            } else Spacer(Modifier.weight(1f))
+                            IconButton(onClick = hapticClick { sportsOptionsOpen = !sportsOptionsOpen; interaction++ },
+                                modifier = Modifier.size(44.dp).border(1.dp, Color.White.copy(alpha = .12f), CircleShape),
+                                colors = IconButtonDefaults.iconButtonColors(containerColor = Color.White.copy(alpha = .1f), contentColor = Color.White)) {
+                                Icon(if (sportsOptionsOpen) Icons.Rounded.ExpandLess else Icons.Rounded.MoreHoriz,
+                                    if (sportsOptionsOpen) "Hide player options" else "Show player options")
+                            }
+                        }
+                    }
+                }
+                if (immersive && !catalogFullscreen && !pip && media != null) {
+                    AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
+                        Row(Modifier.fillMaxWidth().displayCutoutPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = hapticClick(::leaveFullscreen)) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Exit fullscreen", tint = Color.White)
+                            }
+                            Text(title, modifier = Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                color = Color.White, style = MaterialTheme.typography.titleMedium)
+                            if (catalogMedia != null) IconButton(onClick = hapticClick { sourcePicker = true }) {
+                                Icon(Icons.Rounded.VideoSettings, "Player and source", tint = Color.White)
+                            }
+                            FilledTonalButton(onClick = hapticClick(::snapToFill),
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color.White.copy(alpha = .10f), contentColor = Color.White)) {
+                                Icon(Icons.Rounded.ZoomIn, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                                Text(if (fill != null || zoom > 1.01f) "Fit screen" else "Fill screen")
+                            }
+                            IconButton(onClick = hapticClick(::enterPip),
+                                colors = IconButtonDefaults.iconButtonColors(containerColor = Color.White.copy(alpha = .10f), contentColor = Color.White)) {
+                                Icon(Icons.Rounded.PictureInPictureAlt, "Picture-in-picture")
+                            }
+                        }
+                    }
+                }
                 if (!immersive && !pip) {
-                Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = ::close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close player") }
-                    Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = hapticClick(::close), modifier = Modifier.size(if (media == null) 44.dp else 48.dp)) {
+                        Icon(if (media == null) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack, "Close player")
+                    }
+                    if (sports != null) SportsGameSelect(sports, Modifier.weight(1f))
+                    else Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                         if (media != null && media.type != MediaType.MOVIE) Text(if (media.type == MediaType.ANIME) "Episode $episode" else "Season $season · Episode $episode", color = Muted, style = MaterialTheme.typography.labelSmall)
                     }
-                    IconButton(onClick = { expanded = true }) { Icon(Icons.Rounded.Fullscreen, "Enter fullscreen") }
-                    if (chatRoom != null) IconButton(onClick = { chatOpen = true }) { Icon(Icons.Rounded.ChatBubbleOutline, "Game chat") }
-                    Box {
-                        IconButton(onClick = { options = true }) { Icon(Icons.Rounded.MoreVert, "Player options") }
+                    if(media!=null)IconButton(onClick = hapticClick { expanded = true }) { Icon(Icons.Rounded.Fullscreen, "Enter fullscreen") }
+                    if (chatRoom != null && sports == null) IconButton(onClick = hapticClick { chatOpen = true }) { Icon(Icons.Rounded.ChatBubbleOutline, "Game chat") }
+                    if (media != null) Box {
+                        IconButton(onClick = hapticClick { options = true }) { Icon(Icons.Rounded.MoreVert, "Player options") }
                         DropdownMenu(expanded = options, onDismissRequest = { options = false }) {
-                            DropdownMenuItem(text = { Text("Cast to TV / screen mirroring") }, leadingIcon = { Icon(Icons.Rounded.Cast, null) }, onClick = {options=false;com.streamify.app.ui.openCastToTv(this@PlayerActivity)})
-                            DropdownMenuItem(text = { Text("Picture-in-picture") }, leadingIcon = { Icon(Icons.Rounded.PictureInPictureAlt, null) }, onClick = { options = false; enterPip() })
-                            DropdownMenuItem(text = { Text("Reload stream") }, leadingIcon = { Icon(Icons.Rounded.Refresh, null) }, onClick = { options = false; retry() })
-                            if (media != null && media.type != MediaType.ANIME) DropdownMenuItem(text = { Text(if (embedded) "Use direct playback" else "Use embedded playback") }, leadingIcon = { Icon(Icons.Rounded.Tune, null) }, onClick = { options = false; leaveFullscreen(); preferEmbed = !preferEmbed })
-                            DropdownMenuItem(text = { Text("Open in browser") }, leadingIcon = { Icon(Icons.Rounded.OpenInBrowser, null) }, onClick = {
+                            DropdownMenuItem(text = { Text("Cast to TV / screen mirroring") }, leadingIcon = { Icon(Icons.Rounded.Cast, null) }, onClick = hapticClick {options=false;com.streamify.app.ui.openCastToTv(this@PlayerActivity)})
+                            DropdownMenuItem(text = { Text("Picture-in-picture") }, leadingIcon = { Icon(Icons.Rounded.PictureInPictureAlt, null) }, onClick = hapticClick { options = false; enterPip() })
+                            DropdownMenuItem(text = { Text("Reload stream") }, leadingIcon = { Icon(Icons.Rounded.Refresh, null) }, onClick = hapticClick { options = false; retry() })
+                            if (catalogMedia != null) DropdownMenuItem(text = { Text("Player and source") }, leadingIcon = { Icon(Icons.Rounded.Tune, null) }, onClick = hapticClick { options = false; sourcePicker = true })
+                            if (catalogMedia != null && catalogRoute == CatalogRoute.Original) DropdownMenuItem(text = { Text(if (embedded) "Open provider directly" else "Use embedded provider") }, onClick = hapticClick { options = false; leaveFullscreen(); preferEmbed = !preferEmbed })
+                            DropdownMenuItem(text = { Text("Open in browser") }, leadingIcon = { Icon(Icons.Rounded.OpenInBrowser, null) }, onClick = hapticClick {
                                 options = false
                                 suppressAutoPip = true
                                 configurePip(playbackActive)
@@ -539,96 +755,225 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (media != null || streams.isNotEmpty()) SecondaryButton(onClick = { sourcePicker = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (media == null) SportsSourceSelect(streams, url, sports?.switchingKey == null, Modifier.weight(1f)) { source ->
+                        leaveFullscreen()
+                        if (sports != null) sports.chooseSource(source) else sourceIndex = streams.indexOf(source).coerceAtLeast(0)
+                    }
+                    else if (media != null || streams.isNotEmpty()) SecondaryButton(onClick = { sourcePicker = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
                         Icon(Icons.Rounded.VideoSettings, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
-                        Text(if (media != null) provider.label else "Stream ${sourceIndex + 1}")
+                        Text(if (catalogMedia != null) "${if (native == null && catalogRoute != null) "Original player" else playerMode.title} · $sourceLabel" else sourceLabel, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         Spacer(Modifier.width(6.dp)); Icon(Icons.Rounded.KeyboardArrowDown, "Choose source", Modifier.size(20.dp))
                     }
                     if (media != null && media.type != MediaType.MOVIE) {
-                        IconButton(onClick = { pickerSeason = season; picker = true }) { Icon(Icons.Rounded.VideoLibrary, "Episodes") }
-                        IconButton(onClick = ::playNextEpisode,enabled=nextEnabled) {Icon(Icons.Rounded.SkipNext,"Next Episode")}
+                        IconButton(onClick = hapticClick { pickerSeason = season; picker = true }) { Icon(Icons.Rounded.VideoLibrary, "Episodes") }
+                        IconButton(onClick = hapticClick(::playNextEpisode),enabled=nextEnabled) {Icon(Icons.Rounded.SkipNext,"Next Episode")}
                     }
-                    Spacer(Modifier.weight(1f))
-                    if (loading) CircularProgressIndicator(Modifier.size(18.dp), color = Muted, strokeWidth = 2.dp)
-                    IconButton(onClick = ::enterPip) { Icon(Icons.Rounded.PictureInPictureAlt, "Picture-in-picture", tint = Muted) }
+                    if (sports == null) Spacer(Modifier.weight(1f))
+                    if (sports != null && chatRoom != null) IconButton(onClick = hapticClick { chatOpen = true }, modifier = Modifier.size(44.dp)) { Icon(Icons.Rounded.ChatBubbleOutline, "Game chat", Modifier.size(21.dp)) }
+                    if (media == null) IconButton(onClick = hapticClick { com.streamify.app.ui.openCastToTv(this@PlayerActivity) }, modifier = Modifier.size(44.dp)) { Icon(Icons.Rounded.Cast, "Cast to TV", Modifier.size(21.dp)) }
+                    if (loading && game == null) CircularProgressIndicator(Modifier.size(18.dp), color = Muted, strokeWidth = 2.dp)
+                    IconButton(onClick = hapticClick(::enterPip), modifier = Modifier.size(if (media == null) 44.dp else 48.dp)) { Icon(Icons.Rounded.PictureInPictureAlt, "Picture-in-picture", tint = if (media == null) Color.White else Muted, modifier = Modifier.size(21.dp)) }
                 }
                 error?.let { ErrorBanner(it, ::retry) }
                 if (media?.type == MediaType.ANIME && slow && !hasPlayed && error == null) {
                     ErrorBanner("Playback has not started. Tap the video to play, or choose another Anikoto source.", ::retry)
                 }
                 }
-                Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().onSizeChanged { videoSize = it }) {
+                Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().onSizeChanged { videoSize = it }.onGloballyPositioned {
+                    val rect = it.boundsInWindow()
+                    cardGesture.videoBounds = android.graphics.RectF(rect.left, rect.top, rect.right, rect.bottom)
+                }) {
                   Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = fill?.offsetX ?: 0f; translationY = fill?.offsetY ?: 0f }) {
-                    if (!dead) key(web) { AndroidView(factory = { web }, modifier = Modifier.fillMaxSize()) }
+                    if (web != null && !dead) key(web) { AndroidView(factory = { web }, modifier = Modifier.fillMaxSize()) }
+                    if (native != null && catalogMedia != null) key(native, catalogMedia.key, season, episode, generation) {
+                        CatalogVideo(native, lifecycle, { isInPictureInPictureMode }, resumePosition(),
+                            modifier = Modifier.fillMaxSize(), fill = nativeFill, useControls = !pip,
+                            controls = CatalogControls(
+                                title, sourceLabel, if (catalogMedia.type == MediaType.TV) "Season $season · Episode $episode" else null,
+                                picker || sourcePicker, nextEnabled, nextEpisode != null, episodeAutoplayState,
+                                onClose = ::close, onPip = ::enterPip, onFill = { nativeFill = it },
+                                onSources = { sourcePicker = true }, onEpisodes = { pickerSeason = season; picker = true },
+                                onNext = ::playNextEpisode, segments = segments,
+                            ),
+                            onStarted = {
+                                loading = false
+                                hasPlayed = true
+                                if (native.provider == provider.id) store.setCatalogPlaybackPreference("lastNative", native.provider)
+                            },
+                            onFailure = { sourceStart = native.index + 1 },
+                            onPlaying = ::configurePip, onCommand = { playbackCommand = it },
+                            onProgress = { position, duration, force, ended ->
+                                progress?.sample(position, duration, force)
+                                playbackPosition = position
+                                playbackDuration = duration
+                                playbackEnded = ended
+                            })
+                    }
                     fullscreen?.let { video -> key(video) {
                         AndroidView(factory = { FrameLayout(it).apply { (video.parent as? ViewGroup)?.removeView(video); addView(video, FrameLayout.LayoutParams(-1, -1)) } }, modifier = Modifier.fillMaxSize())
                     } }
                 }
-                }
-                if (!immersive && !pip && slow && loading) Text(if (slow) "Still blank? Choose another source or open in browser. The back arrow above always closes the player."
-                    else "Tap the video to play. Availability depends on the selected source.", Modifier.padding(horizontal = 20.dp, vertical = 16.dp), style = MaterialTheme.typography.labelSmall, color = Muted)
-            }
-            if(immersive && !pip && controlsVisible && media!=null && media.type!=MediaType.MOVIE) Row(Modifier.align(Alignment.BottomCenter).padding(bottom=18.dp),horizontalArrangement=Arrangement.spacedBy(20.dp)) {
-                TextButton(onClick={pickerSeason=season;picker=true}) {Icon(Icons.Rounded.VideoLibrary,null);Spacer(Modifier.width(8.dp));Text("Episodes",color=Color.White)}
-                TextButton(onClick=::playNextEpisode,enabled=nextEnabled) {Icon(Icons.Rounded.SkipNext,null);Spacer(Modifier.width(8.dp));Text("Next Episode",color=if(nextEnabled) Color.White else Muted)}
-            }
-            AnimatedVisibility(visible = immersive && !pip && controlsVisible, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().zIndex(10f).displayCutoutPadding().padding(horizontal = 16.dp, vertical = 8.dp), enter = fadeIn(), exit = fadeOut()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = ::leaveFullscreen) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Exit fullscreen", tint = androidx.compose.ui.graphics.Color.White) }
-                    Text(title, modifier = Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.titleMedium)
-                    FilledTonalButton(onClick = ::snapToFill,
-                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = .10f), contentColor = androidx.compose.ui.graphics.Color.White)) {
-                        Icon(Icons.Rounded.ZoomIn, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-                        Text(if (fill != null || zoom > 1.01f) "Fit screen" else "Fill screen")
+                    if (game != null && loading && !pip && error == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        ConnectionLoading("Connecting to stream", game, streams.firstOrNull { it.url == url }?.label, onVideo = true)
                     }
-                    IconButton(onClick = ::enterPip, colors = IconButtonDefaults.iconButtonColors(containerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = .10f), contentColor = androidx.compose.ui.graphics.Color.White)) { Icon(Icons.Rounded.PictureInPictureAlt, "Picture-in-picture") }
-                }
-            }
-            }
-        }
-        if (!pip && chatOpen && chatRoom != null) ModalBottomSheet(onDismissRequest = { chatOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Box(Modifier.fillMaxHeight(.85f).verticalScroll(rememberScrollState()).imePadding().padding(bottom = 24.dp)) {
-                LiveChatRoom(chatRoom, AccountRepository.get(this@PlayerActivity)) {
-                    startActivity(Intent(this@PlayerActivity, MainActivity::class.java).putExtra("openAccount", true))
-                }
-            }
-        }
-        if (!pip && sourcePicker) ModalBottomSheet(onDismissRequest = { sourcePicker = false }) {
-            Text(if (media?.type == MediaType.ANIME) "Anikoto sources" else if (media != null) "Playback source" else "Choose a stream", Modifier.padding(20.dp), style = MaterialTheme.typography.titleLarge)
-            androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (media != null) items(providers, key = { it.id }) { item ->
-                    Surface(onClick = { leaveFullscreen(); providerId = item.id; if (media.type == MediaType.ANIME) store.animeServerId = item.id else store.serverId = item.id; sourcePicker = false }, modifier = Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), color = Panel) {
-                        Row(Modifier.padding(18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.PlayCircleOutline, null, tint = Muted)
-                            Text(item.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            if (item.id == provider.id) Icon(Icons.Rounded.CheckCircle, "Selected source")
+                    if (catalogMedia != null && catalogRoute == null && !pip) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
+                                Text("Finding a Streamify source…", color = Color.White)
+                            }
+                            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().displayCutoutPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = ::close) { Icon(Icons.Rounded.Close, "Close player", tint = Color.White) }
+                                Text(title, Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = Color.White)
+                                IconButton(onClick = { sourcePicker = true }) { Icon(Icons.Rounded.VideoSettings, "Player and source", tint = Color.White) }
+                            }
                         }
                     }
                 }
+                if (immersive && !pip && !catalogFullscreen && media != null && media.type != MediaType.MOVIE) {
+                    AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
+                        Row(Modifier.fillMaxWidth().displayCutoutPadding().padding(vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
+                            TextButton(onClick = hapticClick { pickerSeason = season; picker = true }) {
+                                Icon(Icons.Rounded.VideoLibrary, null); Spacer(Modifier.width(8.dp)); Text("Episodes", color = Color.White)
+                            }
+                            TextButton(onClick = hapticClick(::playNextEpisode), enabled = nextEnabled) {
+                                Icon(Icons.Rounded.SkipNext, null); Spacer(Modifier.width(8.dp)); Text("Next Episode", color = if (nextEnabled) Color.White else Muted)
+                            }
+                        }
+                    }
+                }
+                if (!pip && media == null) {
+                    AnimatedVisibility(visible = !immersive || sportsOptionsOpen, enter = fadeIn(), exit = fadeOut()) {
+                        Row(Modifier.fillMaxWidth().then(if (immersive) Modifier.displayCutoutPadding() else Modifier)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SportsPlayerUtility("Reload", Icons.Rounded.Refresh, Modifier.weight(1f), ::retry)
+                            SportsPlayerUtility(if (sportsDirect) "Embed mode" else "Direct mode", Icons.Rounded.Layers, Modifier.weight(1f)) {
+                                leaveFullscreen(); sportsDirect = !sportsDirect
+                            }
+                            SportsPlayerUtility("Browser", Icons.Rounded.OpenInBrowser, Modifier.weight(1f)) {
+                                suppressAutoPip = true; configurePip(playbackActive)
+                                if (httpsUrl(url)) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            }
+                        }
+                    }
+                }
+                if (!immersive && !pip && media != null && slow && loading) Text(if (slow) "Still blank? Choose another source or open in browser. The back arrow above always closes the player."
+                    else "Tap the video to play. Availability depends on the selected source.", Modifier.padding(horizontal = 20.dp, vertical = 16.dp), style = MaterialTheme.typography.labelSmall, color = Muted)
+            }
+            }
+        }
+        }
+        if (!pip && sports?.error != null) AlertDialog(onDismissRequest = { sports.clearError() },
+            title = { Text("Couldn’t switch game") }, text = { Text(sports.error.orEmpty()) },
+            confirmButton = { TextButton(onClick = hapticClick { sports.clearError() }) { Text("OK") } })
+        if (!pip && chatOpen && chatRoom != null) LiveChatSheet(onDismiss = { chatOpen = false }) { focusComposer ->
+            LiveChatRoom(chatRoom, AccountRepository.get(this@PlayerActivity), modifier = Modifier.weight(1f), expanded = true, focusComposer = focusComposer,
+                displayTitle = game?.let { "${it.away.abbreviation.ifBlank { it.away.name }} vs ${it.home.abbreviation.ifBlank { it.home.name }}" }) {
+                startActivity(Intent(this@PlayerActivity, MainActivity::class.java).putExtra("openAccount", true))
+            }
+        }
+        if (!pip && sourcePicker && media != null) ModalBottomSheet(onDismissRequest = { sourcePicker = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = catalogMedia != null)) {
+            Text(if (catalogMedia == null) "Anikoto sources" else "Player and source", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
+            androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (catalogMedia != null) {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CatalogPlayerMode.entries.forEach { mode ->
+                                FilterPill(mode.title, if (catalogFullscreen) mode == CatalogPlayerMode.STREAMIFY else mode == CatalogPlayerMode.ORIGINAL,
+                                    { selectPlayerMode(mode); sourcePicker = false })
+                            }
+                        }
+                    }
+                }
+                val groups = if (catalogMedia == null) listOf(providers) else listOf(
+                    CatalogPlayerMode.providers.mapNotNull { id -> providers.firstOrNull { it.id == id } },
+                    providers.filterNot { it.id in CatalogPlayerMode.providers })
+                groups.forEachIndexed { group, sources ->
+                if (catalogMedia != null && sources.isNotEmpty()) item {
+                    Text(if (group == 0) "Streamify and original players" else "Original player only", color = Muted, style = MaterialTheme.typography.labelMedium)
+                }
+                items(sources, key = { it.id }) { item ->
+                    Surface(onClick = hapticClick {
+                        leaveFullscreen()
+                        providerId = item.id
+                        if (catalogMedia == null) store.animeServerId = item.id
+                        else {
+                            if (item.id !in CatalogPlayerMode.providers) playerMode = CatalogPlayerMode.ORIGINAL
+                            store.rememberCatalogPlayback(playerMode.name, playerMode.providerPreference, item.id)
+                            generation++
+                        }
+                        sourcePicker = false
+                    }, modifier = Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), color = Panel) {
+                        Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.PlayCircleOutline, null, tint = Muted)
+                            Text(item.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            if (item.id == (native?.provider ?: provider.id)) Icon(Icons.Rounded.CheckCircle, "Selected source")
+                        }
+                    }
+                }
+                }
                 items(streams.size) { index ->
-                    Surface(onClick = { leaveFullscreen(); sourceIndex = index; sourcePicker = false }, modifier = Modifier.fillMaxWidth(),
+                    Surface(onClick = hapticClick {
+                        leaveFullscreen()
+                        if (sports != null) sports.chooseSource(streams[index]) else sourceIndex = index
+                        sourcePicker = false
+                    }, modifier = Modifier.fillMaxWidth(),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                        color = if (sourceIndex == index) MaterialTheme.colorScheme.onSurface.copy(alpha = .10f) else Panel) {
+                        color = if (streams[index].url == url) MaterialTheme.colorScheme.onSurface.copy(alpha = .10f) else Panel) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Icon(Icons.Rounded.PlayCircleOutline, null, tint = Muted)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("Stream ${index + 1}", style = MaterialTheme.typography.titleSmall)
                                 Text(streams[index].label, color = Muted, style = MaterialTheme.typography.bodySmall)
                             }
-                            if (sourceIndex == index) Icon(Icons.Rounded.Check, "Selected stream")
+                            if (streams[index].url == url) Icon(Icons.Rounded.Check, "Selected stream")
                         }
                     }
                 }
             }
         }
-        if (!pip && picker) AlertDialog(onDismissRequest = { picker = false }, title = { Text("Choose an episode") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) { items(details?.seasons.orEmpty()) { item -> FilterPill(item.name, item.number == pickerSeason, { pickerSeason = item.number }) } }
-                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { items(episodes) { item ->
-                    SecondaryButton(onClick = { season = pickerSeason; episode = item.number; picker = false; leaveFullscreen() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("${item.number}. ${item.title}", Modifier.weight(1f)) }
-                } }
+        if (!pip && picker && media != null) PlayerDialog("Choose an episode", { picker = false }) {
+            var retry by remember { mutableIntStateOf(0) }
+            val seasons by produceState<List<Season>>(emptyList(), media.key, retry) {
+                try { value = repo.details(media).seasons } catch (_: Exception) { coroutineContext.ensureActive() }
             }
-        }, confirmButton = { SecondaryButton(onClick = { picker = false }) { Text("Done") } })
+            val results by key(pickerSeason, retry) {
+                produceState<LoadState<List<Episode>>>(LoadState(loading = true)) {
+                    value = try { LoadState(data = repo.episodes(media.id, pickerSeason, media.type)) }
+                    catch (_: Exception) { coroutineContext.ensureActive(); LoadState(error = "Couldn’t load episodes.") }
+                }
+            }
+            if (seasons.size > 1) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(seasons) { item -> FilterPill(item.name, item.number == pickerSeason, { pickerSeason = item.number }) }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+            when {
+                results.loading -> CircularProgressIndicator(Modifier.size(26.dp), color = Color.White)
+                results.data.isNullOrEmpty() -> TextButton(onClick = { retry++ }) {
+                    Text("${results.error ?: "No episodes found."} Try again", color = Color.White)
+                }
+                else -> androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(results.data.orEmpty()) { item ->
+                        val available = episodeAvailable(item)
+                        SecondaryButton(onClick = {
+                            if (available) {
+                                season = pickerSeason; episode = item.number; picker = false; leaveFullscreen()
+                            }
+                        }, enabled = available, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text("${item.number}. ${item.title}", Modifier.weight(1f))
+                            if (pickerSeason == season && episode == item.number) Icon(Icons.Rounded.Check, "Current episode")
+                            else if (!available) Text(item.date)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

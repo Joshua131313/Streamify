@@ -36,8 +36,8 @@ class NativePolishTest {
             assertNotNull("Scrolled home heading must be visible", heading)
             val before = heading!!.visibleBounds.top
             scenario.onActivity { a -> androidx.lifecycle.ViewModelProvider(a)[StreamifyViewModel::class.java].selected = Media(1396,MediaType.TV,"Breaking Bad") }
-            assertNotNull(device.wait(Until.findObject(By.desc("Back")),10000))
-            device.findObject(By.desc("Back")).click()
+            assertNotNull(device.wait(Until.findObject(By.desc("Close details")),10000))
+            device.findObject(By.desc("Close details")).click()
             val restored = device.wait(Until.findObject(By.text("Explore genres")),5000)
             assertNotNull("Returning from details must keep the home scroll", restored)
             assertEquals(before, restored!!.visibleBounds.top)
