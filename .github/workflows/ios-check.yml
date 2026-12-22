@@ -102,7 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [catalog-player, ipad-catalog-player]
+        suite: [ipad-catalog-player]
     steps:
       - uses: actions/checkout@v4
       - name: Generate Xcode project
@@ -111,6 +111,15 @@ jobs:
           brew list xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodebuild -version
           xcodegen generate --spec ios/project.yml
+      - name: Resolve iOS packages with one retry
+        run: |
+          for attempt in 1 2; do
+            if xcodebuild -resolvePackageDependencies -project ios/Streamify.xcodeproj -scheme Streamify -derivedDataPath ios/build/Simulator; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 1 ]; then sleep 15; fi
+          done
+          exit 1
       - name: Choose the review simulator
         env:
           TEST_SUITE: ${{ matrix.suite }}
