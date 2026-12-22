@@ -44,7 +44,7 @@ jobs:
               '[.jobs[] | select(.name == $name and .head_sha == $sha)] | .[0] | if .status == "completed" then (.conclusion // "waiting") else (.status // "waiting") end' <<< "$job_json"
           }
           while (( SECONDS < deadline )); do
-            phone=$(result 51162398571 'iPhone UI - catalog-player' 3165a5aab5bd3e2f1062cf3cf867d2ff2d48b707)
+            phone=$(result 51166568900 'iPhone UI - catalog-player' 1e3866e6d874ecb9c7aeb4c262bb4a444de36aff)
             tablet=$(result 51152896904 'iPhone UI - ipad-catalog-player' 0898b43a3120ba568b7a7e43a9c007bc7d4430fc)
             state="iPhone: $phone; iPad: $tablet"
             if [ "$state" != "$previous" ]; then echo "$state"; previous="$state"; fi
