@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   archive:
-    runs-on: macos-latest
+1macos-26-intel
     timeout-minutes: 40
     env:
       IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}

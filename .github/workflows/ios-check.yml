@@ -96,8 +96,7 @@ jobs:
           if-no-files-found: error
   simulator:
     if: ${{ github.event_name != 'workflow_dispatch' || (inputs.scope != 'chat-package' && inputs.scope != 'native-provider-research' && inputs.scope != 'native-transport-research' && inputs.scope != 'native-minimal-research' && inputs.scope != 'native-delta-research' && inputs.scope != 'native-offline-research' && inputs.scope != 'native-download-research' && inputs.scope != 'codec-diagnostics' && inputs.scope != 'native-hls-research') }}
-    name: iPhone UI - ${{ matrix.suite }}
-    runs-on: macos-26
+1macos-26-intel
     timeout-minutes: 85
     strategy:
       fail-fast: false
