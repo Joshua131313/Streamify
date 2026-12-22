@@ -287,32 +287,18 @@ struct MediaDetailView: View {
                 MediaPlaybackOriginCard { origin in
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
-                    Button { play(season: season, episode: episode.number, origin: origin) } label: {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                RemoteArtwork(url: episode.stillURL ?? title.backdropURL)
-                                    .frame(width: 128, height: 76).clipped()
-                                if releaseLabel == nil {
-                                    Image(systemName: "play.fill").font(.body).foregroundStyle(.white)
-                                        .padding(10).background(.black.opacity(0.6), in: Circle())
-                                }
-                            }.clipShape(RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("\(episode.number). \(episode.title)").font(.subheadline.weight(.semibold)).lineLimit(3)
-                                Text(releaseLabel ?? (episode.runtime > 0 ? "\(episode.runtime) min" : episode.airDate))
-                                    .font(.caption).foregroundStyle(AppTheme.muted)
-                                if previous?.season == season && previous?.episode == episode.number {
-                                    Text("Last opened").font(.caption2.weight(.semibold)).foregroundStyle(AppTheme.muted)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        if let releaseLabel {
+                            episodeRow(episode, upcoming: releaseLabel)
+                        } else {
+                            Button { play(season: season, episode: episode.number, origin: origin) } label: {
+                                episodeRow(episode, upcoming: nil)
+                            }.buttonStyle(HapticPlainButtonStyle())
+                                .accessibilityIdentifier("detail-play-\(media.key):\(season):\(episode.number)")
+                            if media.kind == .tv {
+                                MediaDownloadButton(media: title, season: season, episode: episode.number, episodeTitle: episode.title,
+                                    compact: true, onRequestDownload: { presentDownload(season: season, episode: episode.number, title: episode.title) })
+                            }
                         }
-                        .contentShape(Rectangle())
-                    }.buttonStyle(HapticPlainButtonStyle()).disabled(releaseLabel != nil)
-                        .accessibilityIdentifier("detail-play-\(media.key):\(season):\(episode.number)")
-                    if media.kind == .tv && releaseLabel == nil {
-                        MediaDownloadButton(media: title, season: season, episode: episode.number, episodeTitle: episode.title,
-                            compact: true, onRequestDownload: { presentDownload(season: season, episode: episode.number, title: episode.title) })
-                    }
                     }
                     if !episode.overview.isEmpty {
                         Text(episode.overview).font(.subheadline).foregroundStyle(AppTheme.muted).lineLimit(4)
@@ -323,6 +309,27 @@ struct MediaDetailView: View {
             }
             }
         }.padding(.horizontal, 20).streamifyReadableWidth(1100)
+    }
+
+    private func episodeRow(_ episode: MediaEpisode, upcoming: String?) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RemoteArtwork(url: episode.stillURL ?? title.backdropURL)
+                    .frame(width: 128, height: 76).clipped()
+                if upcoming == nil {
+                    Image(systemName: "play.fill").font(.body).foregroundStyle(.white)
+                        .padding(10).background(.black.opacity(0.6), in: Circle())
+                }
+            }.clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(episode.number). \(episode.title)").font(.subheadline.weight(.semibold)).lineLimit(3)
+                Text(upcoming ?? (episode.runtime > 0 ? "\(episode.runtime) min" : episode.airDate))
+                    .font(.caption).foregroundStyle(AppTheme.muted)
+                if upcoming == nil && previous?.season == season && previous?.episode == episode.number {
+                    Text("Last opened").font(.caption2.weight(.semibold)).foregroundStyle(AppTheme.muted)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.contentShape(Rectangle())
     }
 
     private func castSection(_ cast: [CastMember]) -> some View {
