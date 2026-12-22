@@ -128,7 +128,14 @@ struct PersonDetailView: View {
                                 .streamifyControlSurface().buttonStyle(HapticPlainButtonStyle())
                         }
                     }.padding(.horizontal, 20).streamifyReadableWidth(900)
-                    if !person.credits.isEmpty { DetailMediaRail(title: "Known for", items: person.credits) }
+                    if !person.credits.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            SectionHeading(title: "Known for")
+                            PosterGrid(items: person.credits)
+                        }
+                        .padding(.horizontal, 20)
+                        .streamifyReadableWidth(1100)
+                    }
                 }
                 if loading { ProgressView("Loading profile…").frame(maxWidth: .infinity).padding() }
                 if let error {

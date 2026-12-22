@@ -10,6 +10,8 @@ struct CatalogSearchDialog: View {
     @StateObject private var model = BrowseModel()
     @State private var kind: MediaKind?
     @State private var query = ""
+    @State private var suggestionGenre: Int = 0
+    @State private var suggestionProvider: Int = 0
     @State private var revision = 0
     @State private var waiting = false
     @State private var hasFocused = false
@@ -21,7 +23,13 @@ struct CatalogSearchDialog: View {
 
     init(initialKind: MediaKind? = nil) { _kind = State(initialValue: initialKind) }
     private var cleanQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var requestKey: String { "\(kind?.rawValue ?? "all")|\(cleanQuery)|\(settings.tmdbToken)|\(revision)" }
+    private var requestKey: String { "\(kind?.rawValue ?? "all")|\(cleanQuery)|\(suggestionGenre)|\(suggestionProvider)|\(settings.tmdbToken)|\(revision)" }
+    private var suggestionGenres: [(name: String, id: Int)] {
+        [("Action", kind == .tv ? 10759 : 28), ("Comedy", 35), ("Drama", 18),
+         ("Sci-Fi", kind == .tv ? 10765 : 878), ("Mystery", 9648)]
+    }
+    private let suggestionProviders = [("Netflix", 8), ("Prime Video", 9), ("Disney+", 337),
+                                       ("Apple TV+", 350), ("Max", 1899), ("Hulu", 15)]
 
     var body: some View {
         NavigationStack {
@@ -38,30 +46,25 @@ struct CatalogSearchDialog: View {
                 Rectangle().fill(AppTheme.border).frame(height: 0.5)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        if cleanQuery.isEmpty { recentSearches }
+                        if cleanQuery.isEmpty {
+                            recentSearches
+                            suggestions
+                        }
                         else {
                             SectionHeading(title: "Search results", subtitle: "Matching “\(cleanQuery)”")
                             if (waiting || model.loading) && model.items.isEmpty {
                                 ProgressView("Searching titles…").frame(maxWidth: .infinity).padding(.vertical, 28)
                                     .accessibilityIdentifier("catalog-search-loading")
                             }
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: max(posterWidth, sizeClass == .regular ? 150 : 104), maximum: max(220, posterWidth)), spacing: 16)], alignment: .leading, spacing: 20) {
+                            LazyVGrid(columns: CatalogCardLayout.gridColumns(sizeClass, scaledMinimum: posterWidth), alignment: .leading, spacing: 20) {
                                 ForEach(model.items, id: \.key) { media in result(media) }
                             }
                             if let error = model.error { InlineError(message: error) { revision += 1 } }
                             if !waiting && !model.loading && model.error == nil && model.items.isEmpty {
                                 StateMessage(symbol: "magnifyingglass", title: "No titles found", message: "Try a different title or choose another media type.")
                             }
-                            if model.page < model.totalPages && !model.items.isEmpty {
-                                Button { Task { await load(first: false) } } label: {
-                                    HStack(spacing: 10) {
-                                        if model.loading { ProgressView().tint(AppTheme.foreground) }
-                                        Text(model.loading ? "Loading more…" : "Load more")
-                                    }
-                                }
-                                    .buttonStyle(SecondaryButtonStyle()).disabled(model.loading)
-                            }
                         }
+                        if !waiting { loadMoreResults }
                     }.padding(16).padding(.bottom, 24)
                 }.scrollDismissesKeyboard(.interactively).accessibilityIdentifier("catalog-search-results")
             }
@@ -78,13 +81,12 @@ struct CatalogSearchDialog: View {
             }
             .task(id: requestKey) {
                 let request = requestKey
-                guard !cleanQuery.isEmpty else { model.reset(); waiting = false; return }
                 waiting = true
                 defer { if request == requestKey { waiting = false } }
                 // Leave the text field's editing transaction alone during a
                 // typing burst. Restoring/publishing cached grids before this
                 // pause can interrupt UIKit's pending text input.
-                do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation() }
+                do { if !cleanQuery.isEmpty { try await Task.sleep(for: .milliseconds(350)) }; try Task.checkCancellation() }
                 catch { return }
                 let reload = revision != handledRevision
                 handledRevision = revision
@@ -118,7 +120,9 @@ struct CatalogSearchDialog: View {
     }
 
     private func typeFilter(_ title: String, kind value: MediaKind?) -> some View {
-        Pill(title: title, selected: kind == value) { kind = value }
+        Pill(title: title, selected: kind == value) {
+            if kind != value { kind = value; suggestionGenre = 0; suggestionProvider = 0 }
+        }
             .accessibilityIdentifier("catalog-search-kind-\(value?.rawValue ?? "all")")
     }
 
@@ -129,7 +133,7 @@ struct CatalogSearchDialog: View {
                 Button("Clear") { library.clearSearches() }.font(.caption.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("clear-catalog-recents")
             }
-            ForEach(Array(library.recentSearches.prefix(10)), id: \.self) { recent in
+            ForEach(Array(library.recentSearches.prefix(4)), id: \.self) { recent in
                 Button { query = recent; library.rememberSearch(recent); focused = false } label: {
                     HStack(spacing: 12) {
                         Image(systemName: "clock.arrow.circlepath").foregroundStyle(AppTheme.muted)
@@ -140,15 +144,82 @@ struct CatalogSearchDialog: View {
                     .contextMenu { Button("Remove search", role: .destructive) { library.removeSearch(recent) } }
                     .accessibilityAction(named: Text("Remove search")) { library.removeSearch(recent) }
             }
-        } else {
-            StateMessage(symbol: "magnifyingglass", title: "Find your next favorite", message: "Search a movie, series, or anime by title.")
+        }
+    }
+
+    private var suggestions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if kind != .anime {
+                Text("Genres").font(.caption.weight(.semibold)).foregroundStyle(AppTheme.muted)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(suggestionGenres, id: \.id) { option in
+                            Pill(title: option.name, selected: suggestionGenre == option.id) {
+                                if kind == nil { kind = .movie }
+                                suggestionGenre = suggestionGenre == option.id ? 0 : option.id
+                                focused = false
+                            }
+                        }
+                    }
+                }
+                Text("Providers").font(.caption.weight(.semibold)).foregroundStyle(AppTheme.muted)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(suggestionProviders, id: \.1) { option in
+                            Pill(title: option.0, selected: suggestionProvider == option.1) {
+                                if kind == nil { kind = .movie }
+                                suggestionProvider = suggestionProvider == option.1 ? 0 : option.1
+                                focused = false
+                            }
+                        }
+                    }
+                }
+            }
+            Text(suggestionGenre == 0 && suggestionProvider == 0 ? "Popular right now" : "Matches").font(.headline)
+            if waiting || (model.loading && model.items.isEmpty) {
+                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(model.items, id: \.key) { media in
+                        Button {
+                            focused = false
+                            selected = media
+                        } label: {
+                            HStack(spacing: 8) {
+                                RemoteArtwork(url: media.posterURL).frame(width: 32, height: 46).clipShape(RoundedRectangle(cornerRadius: 5))
+                                Text(media.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(4).contentShape(Rectangle())
+                        }.buttonStyle(HapticPlainButtonStyle())
+                    }
+                }
+                if let error = model.error {
+                    InlineError(message: error) { revision += 1 }
+                } else if model.items.isEmpty {
+                    Text("No titles match these filters.").font(.subheadline).foregroundStyle(AppTheme.muted)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var loadMoreResults: some View {
+        if model.page < model.totalPages && !model.items.isEmpty {
+            Button { Task { await load(first: false) } } label: {
+                HStack(spacing: 10) {
+                    if model.loading { ProgressView().tint(AppTheme.foreground) }
+                    Text(model.loading ? "Loading more…" : "Load more")
+                }
+            }.buttonStyle(SecondaryButtonStyle()).disabled(model.loading)
         }
     }
 
     @ViewBuilder private func result(_ media: MediaItem) -> some View {
-        if #available(iOS 18, *) {
-            resultButton(media).matchedTransitionSource(id: media.key, in: transition)
-        } else { resultButton(media) }
+        Group {
+            if #available(iOS 18, *) {
+                resultButton(media).matchedTransitionSource(id: media.key, in: transition)
+            } else { resultButton(media) }
+        }
+        .catalogPointerPreview(for: media, enabled: selected == nil)
     }
     private func resultButton(_ media: MediaItem) -> some View {
         Button {
@@ -156,11 +227,13 @@ struct CatalogSearchDialog: View {
             library.rememberSearch(cleanQuery)
             selected = media
         } label: { PosterContent(media: media, roomy: true).contentShape(Rectangle()) }
-            .buttonStyle(HapticPlainButtonStyle()).accessibilityIdentifier("media-link-\(media.key)")
+            .buttonStyle(HapticCardButtonStyle(cornerRadius: 12)).accessibilityIdentifier("media-link-\(media.key)")
     }
 
     private func load(first: Bool, forceReload: Bool = false) async {
-        guard !cleanQuery.isEmpty else { return }
-        await model.load(client: settings.client, kind: kind, query: cleanQuery, genre: 0, animeGenre: "", provider: 0, topRated: false, first: first, includeAnimeSearch: true, forceReload: forceReload)
+        await model.load(client: settings.client, kind: kind, query: cleanQuery,
+                         genre: cleanQuery.isEmpty ? suggestionGenre : 0, animeGenre: "",
+                         provider: cleanQuery.isEmpty ? suggestionProvider : 0, topRated: false,
+                         first: first, includeAnimeSearch: true, forceReload: forceReload)
     }
 }

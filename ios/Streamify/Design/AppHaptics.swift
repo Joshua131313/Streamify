@@ -22,7 +22,7 @@ struct HapticPlainButtonStyle: PrimitiveButtonStyle {
             AppHaptics.tap()
             configuration.trigger()
         } label: { configuration.label }
-            .buttonStyle(.plain)
+            .buttonStyle(InteractivePlainButtonStyle())
     }
 }
 

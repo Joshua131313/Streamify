@@ -97,11 +97,11 @@ final class CollegeBasketballTests: XCTestCase {
 
     func testProviderLeagueLabelsNeverConfuseMenWomenNBAOrUnqualifiedNCAA() {
         let men = CollegeBasketballFixture.game(.ncaam), women = CollegeBasketballFixture.game(.ncaaw)
-        for label in ["NCAAM", "NCAAB", "Men's College Basketball", "NCAA Men's Basketball"] {
+        for label in ["NCAAM", "NCAAB", "CBB", "College Basketball", "Men's College Basketball", "NCAA Men's Basketball", "NCAA Division I Basketball Men"] {
             XCTAssertTrue(SportsSourceIdentity.leagueMatches(label, game: men))
             XCTAssertFalse(SportsSourceIdentity.leagueMatches(label, game: women))
         }
-        for label in ["NCAAW", "WNCAAB", "Women's College Basketball", "NCAA Women's Basketball"] {
+        for label in ["NCAAW", "WNCAAB", "WCBB", "Women's College Basketball", "NCAA Women's Basketball", "NCAA Division I Basketball Women"] {
             XCTAssertTrue(SportsSourceIdentity.leagueMatches(label, game: women))
             XCTAssertFalse(SportsSourceIdentity.leagueMatches(label, game: men))
         }
@@ -112,6 +112,10 @@ final class CollegeBasketballTests: XCTestCase {
         XCTAssertTrue(SportsSourceIdentity.teamsMatch("#4 University of UConn vs No. 20 Duke", game: men))
         XCTAssertFalse(SportsSourceIdentity.teamsMatch("UConn vs Duke State", game: men))
         XCTAssertFalse(SportsSourceIdentity.teamsMatch("Huskies vs Blue Devils", game: men))
+        for suffix in [" W", " (W)", " Women", " Women's"] {
+            XCTAssertTrue(SportsSourceIdentity.teamsMatch("UConn" + suffix + " vs Duke" + suffix, game: women))
+            XCTAssertFalse(SportsSourceIdentity.teamsMatch("UConn" + suffix + " vs Duke" + suffix, game: men))
+        }
     }
 
     func testMatchoraStreamFreeAndDaddyLiveUsePublishedGenderSpecificListings() {

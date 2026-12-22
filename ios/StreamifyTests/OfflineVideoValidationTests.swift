@@ -3,6 +3,13 @@ import AVFoundation
 @testable import Streamify
 
 final class OfflineVideoValidationTests: XCTestCase {
+    func test4KAcceptsNativeAndCroppedSourcesWithoutAccepting1080p() {
+        XCTAssertNoThrow(try OfflineVideoValidation.requireQuality(2160, width: 3840, height: 2160))
+        XCTAssertNoThrow(try OfflineVideoValidation.requireQuality(2160, width: 3840, height: 1604))
+        XCTAssertThrowsError(try OfflineVideoValidation.requireQuality(2160, width: 1920, height: 1080))
+        XCTAssertThrowsError(try OfflineVideoValidation.requireQuality(1080, width: 3840, height: 2160))
+    }
+
     func testBundledH264VideoIsActuallyPlayableAndHasADecodableVideoTrack() async throws {
         let source = try XCTUnwrap(Bundle(for: DownloadStore.self).url(forResource: "offline-player", withExtension: "mp4"))
         let result = try await OfflineVideoValidation.validate(source)

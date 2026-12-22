@@ -133,8 +133,9 @@ struct MediaDetailLink<Label: View>: View {
             content.contextMenu { cardMenu } preview: {
                 // This preview has no transition source. The original tapped
                 // card remains the sole native zoom anchor.
-                PosterContent(media: media)
-                    .frame(width: 208).padding(12)
+                CatalogLandscapePreview(media: media)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 300).padding(12)
                     .background(AppTheme.canvas, in: RoundedRectangle(cornerRadius: 16))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .onAppear { menuVisible = true }
@@ -146,7 +147,9 @@ struct MediaDetailLink<Label: View>: View {
     @ViewBuilder private var cardMenu: some View {
         if includesCardMenu {
             Button("Details", systemImage: "info.circle") { presentDetails() }
-            Button("Watch", systemImage: "play.fill") { presentPlayer() }
+            if CatalogReleasePolicy.isReleased(media) {
+                Button("Watch", systemImage: "play.fill") { presentPlayer() }
+            }
             if !library.isSaved(media) {
                 Button("Add to My list", systemImage: "plus") { library.toggleSaved(media) }
             }

@@ -16,6 +16,7 @@ enum DownloadToolbarProgress {
 /// File UUIDs, transfer state and artwork remain owned by DownloadStore.
 struct DownloadSeriesGroup: Identifiable {
     let id: Int
+    let kind: MediaKind
     let title: String
     let episodes: [DownloadItem]
 
@@ -51,7 +52,7 @@ enum DownloadLibraryEntry: Identifiable {
     var id: String {
         switch self {
         case .video(let item): return "video:\(item.id.uuidString)"
-        case .series(let group): return "tv:\(group.id)"
+        case .series(let group): return "\(group.kind.rawValue):\(group.id)"
         }
     }
     var title: String {
@@ -64,30 +65,34 @@ enum DownloadLibraryEntry: Identifiable {
 
 enum DownloadLibraryGrouping {
     static func entries(in items: [DownloadItem]) -> [DownloadLibraryEntry] {
-        var shows: [Int: [DownloadItem]] = [:]
+        var shows: [String: [DownloadItem]] = [:]
         var entries: [DownloadLibraryEntry] = []
         for item in items {
-            if let catalog = item.catalog, catalog.kind == MediaKind.tv.rawValue, catalog.id > 0 {
-                shows[catalog.id, default: []].append(item)
+            if let catalog = item.catalog, catalog.isEpisode, catalog.id > 0 {
+                shows["\(catalog.kind):\(catalog.id)", default: []].append(item)
             } else {
                 // Imported files and older records without a catalog identity
                 // remain playable files; a title never guesses their show.
                 entries.append(.video(item))
             }
         }
-        entries += shows.map { .series(makeSeries(id: $0.key, items: $0.value)) }
+        entries += shows.values.compactMap { items in
+            guard let catalog = items.first?.catalog, let kind = MediaKind(rawValue: catalog.kind) else { return nil }
+            return .series(makeSeries(id: catalog.id, kind: kind, items: items))
+        }
         return entries.sorted {
             let order = $0.title.localizedStandardCompare($1.title)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
     }
 
-    static func series(id: Int, in items: [DownloadItem]) -> DownloadSeriesGroup? {
-        let episodes = items.filter { $0.catalog?.kind == MediaKind.tv.rawValue && $0.catalog?.id == id && id > 0 }
-        return episodes.isEmpty ? nil : makeSeries(id: id, items: episodes)
+    static func series(id: Int, kind: MediaKind = .tv, in items: [DownloadItem]) -> DownloadSeriesGroup? {
+        guard id > 0, kind != .movie else { return nil }
+        let episodes = items.filter { $0.catalog?.kind == kind.rawValue && $0.catalog?.id == id }
+        return episodes.isEmpty ? nil : makeSeries(id: id, kind: kind, items: episodes)
     }
 
-    private static func makeSeries(id: Int, items: [DownloadItem]) -> DownloadSeriesGroup {
+    private static func makeSeries(id: Int, kind: MediaKind, items: [DownloadItem]) -> DownloadSeriesGroup {
         let title = items.compactMap { $0.catalog?.title.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? items.first?.title ?? "Downloaded show"
         let episodes = items.sorted {
@@ -97,6 +102,6 @@ enum DownloadLibraryGrouping {
             if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
             return $0.id.uuidString < $1.id.uuidString
         }
-        return DownloadSeriesGroup(id: id, title: title, episodes: episodes)
+        return DownloadSeriesGroup(id: id, kind: kind, title: title, episodes: episodes)
     }
 }

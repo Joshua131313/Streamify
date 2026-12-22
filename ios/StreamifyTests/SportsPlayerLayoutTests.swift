@@ -20,4 +20,17 @@ final class SportsPlayerLayoutTests: XCTestCase {
         XCTAssertEqual(layout.videoFrame.maxY, 764)
         XCTAssertEqual(layout.videoFrame.width, 393)
     }
+
+    func testLandscapeReservesSpaceForVisiblePlayerControls() {
+        let layout = SportsPlayerVideoLayout(size: CGSize(width: 932, height: 430),
+            safeArea: UIEdgeInsets(top: 0, left: 59, bottom: 21, right: 59))
+        let open = layout.videoFrame(controlsVisible: true, optionsVisible: true)
+        XCTAssertEqual(open.minY, layout.headerHeight)
+        XCTAssertEqual(open.maxY, layout.size.height - layout.footerHeight)
+
+        let collapsed = layout.videoFrame(controlsVisible: false, optionsVisible: true)
+        XCTAssertEqual(collapsed.minY, 50)
+        XCTAssertEqual(collapsed.maxY, layout.size.height)
+        XCTAssertEqual(layout.videoFrame(controlsVisible: false, optionsVisible: false), layout.videoFrame)
+    }
 }

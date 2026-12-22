@@ -135,7 +135,8 @@ struct DaddyLiveProvider: Sendable {
     }
 
     private static func leagueLabel(_ prefix: String) -> String {
-        let pattern = "(?i)\\b(NCAAW|NCAAM|NCAAB|WNBA|NBA|NCAAF|CFB|NFL|NHL|MLB)\\b"
+        if prefix.range(of: #"(?i)\bNCAAB\s+W\b"#, options: .regularExpression) != nil { return "WNCAAB" }
+        let pattern = "(?i)\\b(WNCAAB|NCAAW|NCAAM|NCAAB|WCBB|CBB|WNBA|NBA|NCAAF|CFB|NFL|NHL|MLB)\\b"
         guard let range = prefix.range(of: pattern, options: .regularExpression) else { return prefix }
         return String(prefix[range])
     }

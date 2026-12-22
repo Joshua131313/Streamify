@@ -65,7 +65,7 @@ enum OfflineVideoValidation {
     /// be 1440×1080. Require the selected nominal tier without accepting a
     /// lower-resolution file merely because its provider label says 1080p.
     static func requireQuality(_ quality: Int, width: Int, height: Int) throws {
-        guard [360, 480, 720, 1080].contains(quality), width > 0, height > 0 else { throw OfflineVideoError.qualityMismatch }
+        guard [360, 480, 720, 1080, 2160].contains(quality), width > 0, height > 0 else { throw OfflineVideoError.qualityMismatch }
         let long = max(width, height), short = min(width, height)
         let expectedLong = Int((Double(quality) * 16 / 9).rounded())
         guard long <= expectedLong + 2, short <= quality + 2,

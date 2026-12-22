@@ -74,7 +74,7 @@ struct DownloadsView: View {
             .navigationTitle("Downloads").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
             .navigationDestination(isPresented: $showSeries) {
-                if let selectedSeries { DownloadSeriesView(seriesID: selectedSeries.id, initialTitle: selectedSeries.title) }
+                if let selectedSeries { DownloadSeriesView(seriesID: selectedSeries.id, kind: selectedSeries.kind, initialTitle: selectedSeries.title) }
             }
             .sheet(isPresented: $showAdd) { NavigationStack { AddDownloadView() } }
             .fullScreenCover(item: $selected) { item in DownloadPlaybackView(item: item) }
@@ -185,11 +185,12 @@ private struct DownloadSeriesRow: View {
 
 private struct DownloadSeriesView: View {
     let seriesID: Int
+    let kind: MediaKind
     let initialTitle: String
     @EnvironmentObject private var downloads: DownloadStore
     @Environment(\.dismiss) private var dismiss
     @State private var selected: DownloadItem?
-    private var series: DownloadSeriesGroup? { DownloadLibraryGrouping.series(id: seriesID, in: downloads.items) }
+    private var series: DownloadSeriesGroup? { DownloadLibraryGrouping.series(id: seriesID, kind: kind, in: downloads.items) }
 
     var body: some View {
         List {
@@ -204,7 +205,7 @@ private struct DownloadSeriesView: View {
                     }
                 }
                 ForEach(series.seasons, id: \.self) { season in
-                    Section("Season \(season)") {
+                    Section(kind == .anime ? "Episodes" : "Season \(season)") {
                         ForEach(series.episodes.filter { max(1, $0.catalog?.season ?? 1) == season }) { item in
                             DownloadRow(item: item, episodePage: true, play: { selected = item })
                                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -213,7 +214,7 @@ private struct DownloadSeriesView: View {
                     }
                 }
                 Section {
-                    MediaDetailLink(media: MediaItem(id: series.id, kind: .tv, title: series.title)) {
+                    MediaDetailLink(media: MediaItem(id: series.id, kind: kind, title: series.title)) {
                         Text("View more episodes").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 48)
                             .foregroundStyle(AppTheme.canvas)
                             .background(AppTheme.foreground, in: RoundedRectangle(cornerRadius: AppTheme.buttonCornerRadius))
@@ -334,8 +335,8 @@ private struct DownloadRow: View {
             thumbnail
             VStack(alignment: .leading, spacing: 5) {
                 Text(rowTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
-                if !episodePage, let catalog = item.catalog, catalog.kind == MediaKind.tv.rawValue {
-                    Text("S\(catalog.season) · E\(catalog.episode)" + (catalog.episodeTitle.map { " · \($0)" } ?? ""))
+                if !episodePage, let catalog = item.catalog, catalog.isEpisode {
+                    Text(catalog.episodeLabel + (catalog.episodeTitle.map { " · \($0)" } ?? ""))
                         .font(.caption).foregroundStyle(AppTheme.muted).lineLimit(2)
                 }
                 if let metadata = metadataText {
@@ -366,7 +367,7 @@ private struct DownloadRow: View {
     private var rowTitle: String {
         guard episodePage, let catalog = item.catalog else { return item.catalog?.title ?? item.title }
         let name = catalog.episodeTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "S\(catalog.season) E\(catalog.episode)" + (name.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? "")
+        return catalog.episodeLabel + (name.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? "")
     }
 
     @ViewBuilder private var trailingControl: some View {
@@ -529,7 +530,7 @@ private struct DownloadPlaybackView: View {
     var body: some View {
         if item.status == .completed, let file = item.fileURL, FileManager.default.fileExists(atPath: file.path) {
             OfflinePlayerView(item: item)
-        } else if let episode = item.catalog, let media = episode.media, media.kind == .tv {
+        } else if let episode = item.catalog, let media = episode.media, episode.isEpisode {
             MediaPlayerView(media: media, season: episode.season, episode: episode.episode)
         } else {
             OfflinePlayerView(item: item)

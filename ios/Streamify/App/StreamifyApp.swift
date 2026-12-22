@@ -267,7 +267,7 @@ enum AppTab: String, CaseIterable {
         switch self { case .home: "Home"; case .sports: "Sports"; case .search: "Search"; case .library: "My list" }
     }
     var symbol: String {
-        switch self { case .home: "house"; case .sports: "globe"; case .search: "magnifyingglass"; case .library: "person.crop.square" }
+        switch self { case .home: "house"; case .sports: "basketball"; case .search: "magnifyingglass"; case .library: "person.crop.square" }
     }
 }
 

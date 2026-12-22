@@ -254,6 +254,55 @@ import Combine
         XCTAssertNil(chat.messages[0].votes["guest1234"])
     }
 
+    func testReactionSnapshotsKeepTheDeliveredRowAndPublishOnlyTheVisibleChange() async {
+        let backend = ChatBackendFixture()
+        backend.currentUserID = "guest1234"; backend.suspendReactions = true
+        let chat = SportsChatStore(backend: backend)
+        chat.listen(room: "BOS-TOR", active: true)
+        let original = sample("message")
+        backend.callbacks[0](.success([original]))
+        var changes = 0
+        let observation = chat.objectWillChange.sink { _ in changes += 1 }
+        defer { observation.cancel() }
+        let reaction = Task { await chat.react(messageID: "message", emoji: "🔥") }
+        for _ in 0..<100 { if backend.reactionContinuation != nil { break }; await Task.yield() }
+        XCTAssertEqual(changes, 1)
+        backend.callbacks[0](.success([original.delivery(pending: true)]))
+        XCTAssertFalse(chat.messages[0].pending)
+        XCTAssertEqual(chat.messages[0].votes["guest1234"], "🔥")
+        XCTAssertEqual(changes, 1)
+        backend.reactionContinuation?.resume(); backend.reactionContinuation = nil
+        await reaction.value
+        backend.callbacks[0](.success([original]))
+        XCTAssertEqual(chat.messages[0].votes["guest1234"], "🔥")
+        var confirmed = original; confirmed.votes["guest1234"] = "🔥"
+        backend.callbacks[0](.success([confirmed]))
+        XCTAssertEqual(changes, 1)
+    }
+
+    func testAddingThenRemovingAReactionWaitsForTheRemovalSnapshot() async {
+        let backend = ChatBackendFixture()
+        backend.currentUserID = "guest1234"; backend.suspendReactions = true
+        let chat = SportsChatStore(backend: backend)
+        chat.listen(room: "BOS-TOR", active: true)
+        let original = sample("message")
+        backend.callbacks[0](.success([original]))
+        let add = Task { await chat.react(messageID: "message", emoji: "🔥") }
+        for _ in 0..<100 { if backend.reactionContinuation != nil { break }; await Task.yield() }
+        await chat.react(messageID: "message", emoji: "🔥")
+        backend.suspendReactions = false
+        backend.reactionContinuation?.resume(); backend.reactionContinuation = nil
+        await add.value
+        XCTAssertEqual(backend.reactionCalls.map(\.emoji), ["🔥", nil])
+        var lateAddition = original; lateAddition.votes["guest1234"] = "🔥"
+        backend.callbacks[0](.success([lateAddition]))
+        XCTAssertNil(chat.messages[0].votes["guest1234"])
+        backend.callbacks[0](.success([original]))
+        var otherDevice = original; otherDevice.votes["guest1234"] = "❤️"
+        backend.callbacks[0](.success([otherDevice]))
+        XCTAssertEqual(chat.messages[0].votes["guest1234"], "❤️")
+    }
+
     private func sample(_ id: String) -> SportsChatMessage {
         SportsChatMessage(id: id, text: "Good game", sender: "Guest 1234", uid: "guest1234", sentAt: nil, reply: nil, votes: [:], pending: false)
     }

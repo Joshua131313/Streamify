@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import Streamify
 
@@ -59,6 +60,65 @@ final class CatalogDownloadResolverTests: XCTestCase {
         catch { XCTAssertEqual(error as? MediaDownloadResolutionError, .invalidEpisode) }
     }
 
+    func testAnimeSecondCourUsesTheCorrectTVEpisodeAtOrBelowMaximum() async throws {
+        let anime = MediaItem(id: 104578, kind: .anime, title: "Attack on Titan")
+        let resolver = CatalogDownloadResolver(hls: { _, _, _, _, _ in XCTFail("Anime uses its verified file source"); throw TestError.failed },
+            file: { media, season, episode, maximum, _ in
+                XCTAssertEqual(media.kind, .tv)
+                XCTAssertEqual(media.id, 1429)
+                XCTAssertEqual(season, 3)
+                XCTAssertEqual(episode, 13)
+                XCTAssertEqual(maximum, 720)
+                return Self.source(quality: 480, hls: false)
+            })
+        let result = try await resolver.resolve(media: anime, episode: 1, maximumQuality: 720)
+        XCTAssertEqual(result.quality, 480)
+    }
+
+    func testUnknownAnimeAndFinaleSpecialsNeverGuessTVIdentity() async throws {
+        let unreachable: CatalogDownloadResolver.Source = { _, _, _, _, _ in
+            XCTFail("Unmapped anime must not reach any provider"); throw TestError.failed
+        }
+        let resolver = CatalogDownloadResolver(hls: unreachable, file: unreachable)
+        for (id, episode) in [(1429, 1), (162314, 1), (131681, 13)] {
+            do {
+                _ = try await resolver.resolve(media: MediaItem(id: id, kind: .anime, title: "Anime"), episode: episode)
+                XCTFail("Expected an unmapped release error")
+            } catch { XCTAssertEqual(error as? MediaDownloadResolutionError, .unsupportedMedia) }
+        }
+    }
+
+    func testAnimeReleaseEpisodeUsesTMDBFindCoordinatesRatherThanTVDBNumbering() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AnimeCatalogFixtureProtocol.self]
+        let catalog = TMDBClient(token: "fixture-key", session: URLSession(configuration: configuration))
+        // The local release lists Pokémon's 83rd episode as the first episode of TMDB season 2.
+        let payload: CatalogJSON = [
+            "mappings": ["anilist_id": 527, "themoviedb_id": "60572", "thetvdb_id": 76703],
+            "episodes": ["83": ["tvdbShowId": 76703, "tvdbId": 208400, "episode": "83", "seasonNumber": 9, "episodeNumber": 142]]
+        ]
+        let match = try await AnimeDownloadCatalog.verify(payload, id: 527, episode: 83, catalog: catalog)
+        XCTAssertEqual(match, AnimeFileIdentity(id: 60572, season: 2, episode: 1))
+        do {
+            _ = try await AnimeDownloadCatalog.verify(payload, id: 527, episode: 84, catalog: catalog)
+            XCTFail("A missing release episode must not guess the file coordinates")
+        } catch { XCTAssertEqual(error as? MediaDownloadResolutionError, .unverifiedAnimeEpisode) }
+    }
+
+    func testAnimeFilmRequiresTheExactIMDbIdentity() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AnimeCatalogFixtureProtocol.self]
+        let catalog = TMDBClient(token: "fixture-key", session: URLSession(configuration: configuration))
+        let payload: CatalogJSON = ["mappings": ["anilist_id": 21519, "themoviedb_id": "372058", "imdb_id": "tt5311514"]]
+        let match = try await AnimeDownloadCatalog.verify(payload, id: 21519, episode: 1, catalog: catalog)
+        XCTAssertEqual(match, AnimeFileIdentity(id: 372058, season: 0, episode: 0))
+        let mismatch: CatalogJSON = ["mappings": ["anilist_id": 21519, "themoviedb_id": "372058", "imdb_id": "tt1234567"]]
+        do {
+            _ = try await AnimeDownloadCatalog.verify(mismatch, id: 21519, episode: 1, catalog: catalog)
+            XCTFail("A mismatched film must remain unavailable")
+        } catch { XCTAssertEqual(error as? MediaDownloadResolutionError, .unverifiedAnimeEpisode) }
+    }
+
     private enum TestError: Error { case failed }
     private static func source(quality: Int, hls: Bool) -> ResolvedMediaDownload {
         let url = URL(string: hls ? "https://vixsrc.to/playlist/123" : "https://video.example/episode.mp4")!
@@ -67,4 +127,27 @@ final class CatalogDownloadResolverTests: XCTestCase {
         if hls { source.hlsSource = HLSDownloadSource(masterURL: url, quality: quality, audioLanguage: "en", protection: .clearOrIdentityAES128, isVOD: true) }
         return source
     }
+}
+
+private final class AnimeCatalogFixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "api.themoviedb.org" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let body: String
+        switch url.path {
+        case "/3/find/208400":
+            body = #"{"tv_episode_results":[{"id":101,"show_id":60572,"season_number":2,"episode_number":1,"media_type":"tv_episode"}]}"#
+        case "/3/movie/372058/external_ids":
+            body = #"{"id":372058,"imdb_id":"tt5311514"}"#
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                            headerFields: ["Content-Type": "application/json"]) else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

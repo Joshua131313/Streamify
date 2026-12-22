@@ -30,6 +30,13 @@ struct SportsPlayerVideoLayout {
         CGRect(x: 0, y: isLandscape ? 0 : headerHeight, width: size.width,
                height: isLandscape ? size.height : max(0, size.height - headerHeight - footerHeight))
     }
+
+    func videoFrame(controlsVisible: Bool, optionsVisible: Bool) -> CGRect {
+        guard isLandscape else { return videoFrame }
+        let top = controlsVisible ? headerHeight : optionsVisible ? 50 + safeArea.top : 0
+        let bottom = controlsVisible ? footerHeight : 0
+        return CGRect(x: 0, y: top, width: size.width, height: max(0, size.height - top - bottom))
+    }
 }
 
 /// A manually hosted player window does not inherit the SwiftUI App scene's
@@ -298,14 +305,15 @@ private struct SportsPlaybackOverlay: View {
     private func playerCanvas(_ item: SportsPlaybackItem, size: CGSize) -> some View {
         let layout = SportsPlayerVideoLayout(size: size, safeArea: session.safeAreaInsets)
         let controlsVisible = !layout.isLandscape || landscapeControlsVisible
+        let videoFrame = layout.videoFrame(controlsVisible: controlsVisible, optionsVisible: landscapeOptionsVisible)
         return ZStack(alignment: .topLeading) {
             ProviderPlaybackSurface(url: item.url, playbackTitle: item.title, reload: session.reload, direct: session.direct,
                 preservePlaybackOnBackground: true, preferProviderControlsFullscreen: true, systemPiP: pictureInPicture,
                 loadingGame: item.game, loadingSubtitle: session.sourceTitle)
                 .id(item.id)
-                .frame(width: layout.videoFrame.width, height: layout.videoFrame.height)
+                .frame(width: videoFrame.width, height: videoFrame.height)
                 .accessibilityElement(children: .contain).accessibilityIdentifier("sports-video-surface")
-                .position(x: layout.videoFrame.midX, y: layout.videoFrame.midY)
+                .position(x: videoFrame.midX, y: videoFrame.midY)
                 .sportsPlayerSwipeDownToDismiss(enabled: session.isExpanded && !dismissing,
                     onChanged: { translation in
                         if drag == .zero { returnFrame = sourceFrame() }

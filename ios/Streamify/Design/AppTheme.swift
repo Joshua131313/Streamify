@@ -197,7 +197,8 @@ private struct PrimaryButtonAppearance: ButtonStyle {
             .padding(.horizontal, 20).frame(minHeight: 48)
             .frame(maxWidth: .infinity)
             .foregroundStyle(AppTheme.canvas)
-            .background(AppTheme.foreground.opacity(configuration.isPressed ? 0.75 : 1), in: RoundedRectangle(cornerRadius: AppTheme.buttonCornerRadius))
+            .background(AppTheme.foreground, in: RoundedRectangle(cornerRadius: AppTheme.buttonCornerRadius))
+            .modifier(ControlInteractionFeedback(pressed: configuration.isPressed, cornerRadius: AppTheme.buttonCornerRadius))
     }
 }
 
@@ -219,6 +220,7 @@ private struct SecondaryButtonAppearance: ButtonStyle {
             .foregroundStyle(AppTheme.foreground)
             .background(AppTheme.foreground.opacity(configuration.isPressed ? 0.13 : 0.06), in: RoundedRectangle(cornerRadius: AppTheme.buttonCornerRadius))
             .overlay { RoundedRectangle(cornerRadius: AppTheme.buttonCornerRadius).strokeBorder(AppTheme.border, lineWidth: 1) }
+            .modifier(ControlInteractionFeedback(pressed: configuration.isPressed, cornerRadius: AppTheme.buttonCornerRadius))
     }
 }
 
@@ -226,13 +228,14 @@ struct PosterCard: View {
     let media: MediaItem
     var rank: Int? = nil
     var roomy = false
-    @EnvironmentObject private var library: LibraryStore
+    @State private var presenting = false
 
     var body: some View {
-        MediaDetailLink(media: media, cardCornerRadius: roomy ? 12 : 8, includesCardMenu: true) {
+        MediaDetailLink(media: media, onPresentationChanged: { presenting = $0 }, cardCornerRadius: roomy ? 12 : 8, includesCardMenu: true) {
             PosterContent(media: media, rank: rank, roomy: roomy)
                 .contentShape(Rectangle())
         }
+        .catalogPointerPreview(for: media, enabled: !presenting)
     }
 }
 
@@ -241,8 +244,9 @@ struct PosterCard: View {
 struct PosterArtwork: View {
     let url: URL?
     var cornerRadius: CGFloat = 8
+    var landscape = false
     var body: some View {
-        Rectangle().fill(AppTheme.panel).aspectRatio(2.0 / 3.0, contentMode: .fit)
+        Rectangle().fill(AppTheme.panel).aspectRatio(landscape ? 16.0 / 9.0 : 2.0 / 3.0, contentMode: .fit)
             .overlay { RemoteArtwork(url: url).allowsHitTesting(false) }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
@@ -284,8 +288,110 @@ struct PosterContent: View {
                 Text([media.year, media.kind.singular].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(AppTheme.muted).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-                .clipped()
                 .contentShape(Rectangle())
+    }
+}
+
+extension View {
+    func catalogPointerPreview(for media: MediaItem, enabled: Bool = true) -> some View {
+        modifier(CatalogPointerPreview(media: media, enabled: enabled))
+    }
+}
+
+/// Keep the floating preview outside the native button and its context-menu
+/// snapshot so UIKit always lifts the original portrait bounds.
+private struct CatalogPointerPreview: ViewModifier {
+    let media: MediaItem
+    let enabled: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var hovering = false
+
+    private var visible: Bool { enabled && hovering && scenePhase == .active }
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering = $0 }
+            .onChange(of: enabled) { _, enabled in if !enabled { hovering = false } }
+            .onDisappear { hovering = false }
+            .overlay(alignment: .top) {
+                if visible {
+                    CatalogLandscapePreview(media: media, playsTrailer: !reduceMotion)
+                        .frame(width: 300)
+                        .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+            }
+            .zIndex(visible ? 2 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visible)
+    }
+}
+
+/// Landscape details appear on pointer hover and in the native touch menu;
+/// the underlying portrait cell never changes size or shifts its neighbors.
+struct CatalogLandscapePreview: View {
+    let media: MediaItem
+    var playsTrailer = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if playsTrailer {
+                CatalogHoverTrailer(media: media).clipShape(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12))
+            } else {
+                PosterArtwork(url: media.backdropURL, cornerRadius: 10, landscape: true)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(media.title).font(.subheadline.bold()).lineLimit(2)
+                Text([media.year, media.kind.singular, media.rating > 0 ? String(format: "★ %.1f", media.rating) : ""]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(AppTheme.muted)
+                if !media.overview.isEmpty { Text(media.overview).font(.caption).foregroundStyle(AppTheme.muted).lineLimit(2) }
+            }.padding(.horizontal, 12).padding(.bottom, 12)
+        }
+        .foregroundStyle(AppTheme.foreground).background(AppTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.border, lineWidth: 1) }
+        .accessibilityIdentifier("landscape-preview-\(media.key)")
+    }
+}
+
+private struct CatalogHoverTrailer: View {
+    let media: MediaItem
+    @EnvironmentObject private var settings: SettingsStore
+    @State private var trailer: URL?
+
+    var body: some View {
+        TrailerPreview(url: trailer, poster: media.backdropURL, active: true, height: 200)
+            .frame(maxWidth: .infinity)
+            .task(id: media.key) {
+                trailer = nil
+                do {
+                    try await Task.sleep(for: .milliseconds(900))
+                    let url = try await settings.client.trailer(media)
+                    try Task.checkCancellation()
+                    trailer = url
+                } catch {
+                    // Keep the artwork for unavailable trailers or a cancelled hover.
+                }
+            }
+    }
+}
+
+@MainActor
+enum CatalogCardLayout {
+    static func isWide(_ sizeClass: UserInterfaceSizeClass?) -> Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular
+    }
+
+    static func railWidth(_ sizeClass: UserInterfaceSizeClass?, media: MediaItem, ranked: Bool = false) -> CGFloat {
+        if isWide(sizeClass) && media.kind != .anime { return 176 }
+        return sizeClass == .regular ? 152 : 112
+    }
+
+    static func gridColumns(_ sizeClass: UserInterfaceSizeClass?, scaledMinimum: CGFloat) -> [GridItem] {
+        let minimum: CGFloat = sizeClass == .regular ? 150 : 104
+        let maximum: CGFloat = 220
+        return [GridItem(.adaptive(minimum: max(scaledMinimum, minimum), maximum: max(maximum, scaledMinimum)), spacing: 16)]
     }
 }
 
@@ -300,12 +406,13 @@ struct PosterRail: View {
             VStack(alignment: .leading, spacing: 10) {
                 if !title.isEmpty { SectionHeading(title: title).padding(.horizontal, 16) }
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 8) {
+                    LazyHStack(alignment: .top, spacing: CatalogCardLayout.isWide(sizeClass) ? 14 : 8) {
                         ForEach(Array(items.enumerated()), id: \.element.key) { index, media in
-                            PosterCard(media: media, rank: ranked ? index + 1 : nil).frame(width: sizeClass == .regular ? 152 : 112)
+                            PosterCard(media: media, rank: ranked ? index + 1 : nil)
+                                .frame(width: CatalogCardLayout.railWidth(sizeClass, media: media, ranked: ranked))
                         }
                     }.padding(.horizontal, 16)
-                }.scrollIndicators(.hidden)
+                }.scrollIndicators(.hidden).scrollClipDisabled()
             }
         }
     }
@@ -316,7 +423,7 @@ struct PosterGrid: View {
     @ScaledMetric(relativeTo: .body) private var minimumWidth: CGFloat = 104
     @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: max(minimumWidth, sizeClass == .regular ? 150 : 104), maximum: max(220, minimumWidth)), spacing: 16)], alignment: .leading, spacing: 24) {
+        LazyVGrid(columns: CatalogCardLayout.gridColumns(sizeClass, scaledMinimum: minimumWidth), alignment: .leading, spacing: 24) {
             ForEach(items, id: \.key) { PosterCard(media: $0, roomy: true) }
         }.modifier(GridMediaPresenter())
     }

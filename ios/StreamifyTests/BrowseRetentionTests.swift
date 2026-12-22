@@ -90,7 +90,8 @@ private final class BrowseCacheFixture: @unchecked Sendable {
             let page = Int(components?.queryItems?.first { $0.name == "page" }?.value ?? "1") ?? 1
             let query = components?.queryItems?.first { $0.name == "query" }?.value ?? "popular"
             let data = try JSONSerialization.data(withJSONObject: ["page": page, "total_pages": 3,
-                "results": [["id": page, "title": query + String(page), "name": query + String(page)]]])
+                "results": [["id": page, "title": query + String(page), "name": query + String(page),
+                             "release_date": "2000-01-01", "first_air_date": "2000-01-01"]]])
             return (status, data)
         }
     }

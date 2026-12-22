@@ -3,7 +3,13 @@ import SwiftUI
 private enum CatalogPlayerMode: String, CaseIterable {
     case streamify, original
     var title: String { self == .streamify ? "Streamify player" : "Original player" }
+    var providerPreference: String { "provider.\(rawValue)" }
     static let providers = StreamifyPlayerAPI.providers
+
+    func providerWhenSwitching(current: String, remembered: String?, lastNative: String?) -> String {
+        if self == .original { return remembered ?? current }
+        return [remembered, current, lastNative].compactMap { $0 }.first(where: Self.providers.contains) ?? "framex"
+    }
 }
 
 struct MediaPlayerView: View {
@@ -85,10 +91,20 @@ struct MediaPlayerView: View {
     private var loadID: String { "\(requestID):\(firstProviderIndex)" }
 
     private func setMode(_ newMode: CatalogPlayerMode) {
-        if newMode == .streamify, !CatalogPlayerMode.providers.contains(activeServer?.id ?? "") {
-            let last = settings.catalogPlaybackPreference("lastNative") ?? "framex"
-            chooseProvider(CatalogPlayerMode.providers.contains(last) ? last : "framex")
-        } else if newMode == mode && newMode == .streamify && current?.native == nil {
+        if let provider = activeServer?.id,
+           newMode != mode || (newMode == .streamify && !CatalogPlayerMode.providers.contains(provider)) {
+            if settings.catalogPlaybackPreference(mode.providerPreference) == nil,
+               mode == .original || CatalogPlayerMode.providers.contains(provider) {
+                settings.setCatalogPlaybackPreference(provider, for: mode.providerPreference)
+            }
+            let remembered = settings.catalogPlaybackPreference(newMode.providerPreference)
+                .flatMap { id in settings.servers.contains(where: { $0.id == id }) ? id : nil }
+            let source = newMode.providerWhenSwitching(current: provider, remembered: remembered,
+                lastNative: settings.catalogPlaybackPreference("lastNative"))
+            chooseProvider(source, mode: newMode)
+            return
+        }
+        if newMode == mode && newMode == .streamify && current?.native == nil {
             // Retry from the first supported provider after an automatic fallback.
             reload += 1
         }
@@ -148,13 +164,12 @@ struct MediaPlayerView: View {
                                 unavailableSource = (intent, current.providerIndex + 1)
                             },
                             onStarted: {
-                                guard session == loadID else { return }
+                                guard session == loadID, native.provider == activeServer?.id else { return }
                                 settings.setCatalogPlaybackPreference(native.provider, for: "lastNative")
                             },
                             onSwitch: { provider, original in
                                 guard session == loadID else { return }
-                                chooseProvider(provider)
-                                setMode(original ? .original : .streamify)
+                                chooseProvider(provider, mode: original ? .original : .streamify)
                             },
                             onEpisodes: { showEpisodes = true },
                             onNext: next.map { target in
@@ -295,21 +310,17 @@ struct MediaPlayerView: View {
     }
 
     var body: some View {
-        ZStack {
-            // The player never resizes or detaches when app chrome fades.
+        VStack(spacing: 0) {
+            // Keep the provider controls inside the video viewport, below the app header.
+            if current?.native == nil && chromeVisible {
+                chromeHeader.transition(.opacity)
+            }
             playbackSurface
             if current?.native == nil && chromeVisible {
-                VStack(spacing: 0) {
-                    chromeHeader.background(LinearGradient(colors: [.black.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom))
-                    Spacer(minLength: 0)
-                    chromeFooter.padding(.top, 18)
-                        .background(LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom))
-                        // Leave the provider/AVKit's transport strip reachable.
-                        .padding(.bottom, compactFooter ? (error == nil ? 42 : 0) : 72)
-                }
-                .transition(.opacity)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("catalog-player-chrome")
+                chromeFooter.padding(.top, 8)
+                    .transition(.opacity)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("catalog-player-chrome")
             }
         }
         .background(.black).foregroundStyle(.white).preferredColorScheme(.dark)
@@ -378,17 +389,17 @@ struct MediaPlayerView: View {
 
     private func providerOption(_ source: MediaServer) -> some View {
         Button {
-            chooseProvider(source.id)
-            if !CatalogPlayerMode.providers.contains(source.id) { setMode(.original) }
+            chooseProvider(source.id, mode: CatalogPlayerMode.providers.contains(source.id) ? mode : .original)
         } label: {
             if (current?.nativeProvider ?? activeServer?.id) == source.id { Label(source.label, systemImage: "checkmark") }
             else { Text(source.label) }
         }
     }
 
-    private func chooseProvider(_ id: String) {
+    private func chooseProvider(_ id: String, mode: CatalogPlayerMode) {
         serverID = id
-        settings.setCatalogPlaybackPreference(id, for: "provider")
+        selectedMode = mode
+        settings.rememberCatalogPlayback(mode: mode.rawValue, providerKey: mode.providerPreference, provider: id)
         reload += 1
     }
 

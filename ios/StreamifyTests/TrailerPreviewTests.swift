@@ -22,7 +22,10 @@ final class TrailerPreviewTests: XCTestCase {
         XCTAssertEqual(TrailerDocument.origin(bundleIdentifier: "Com.Streamify.App.Team123").absoluteString, "https://com.streamify.app.team123/")
         XCTAssertTrue(document.contains("com.streamify.app.team123"))
         XCTAssertTrue(document.contains("strict-origin-when-cross-origin"))
-        XCTAssertTrue(document.contains("controls:1"), "The official player controls and branding must remain available.")
+        XCTAssertTrue(document.contains("\"controls\":1"), "The player controls remain available in card previews.")
+        let heroDocument = try XCTUnwrap(TrailerDocument.document(videoID: "M7lc1UVf-VE", bundleIdentifier: nil, token: token,
+            showPlayerControls: false))
+        XCTAssertTrue(heroDocument.contains("\"controls\":0"), "The detail hero supplies its own audio control.")
         XCTAssertTrue(document.contains("playsinline:1"))
         XCTAssertTrue(document.contains("onAutoplayBlocked"))
         XCTAssertTrue(document.contains("onError"))

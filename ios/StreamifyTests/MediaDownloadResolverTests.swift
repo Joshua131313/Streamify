@@ -278,6 +278,67 @@ final class MediaDownloadResolverTests: XCTestCase {
     }
 }
 
+final class CinejoyDownloadResolverTests: XCTestCase {
+    private let movie = MediaItem(id: 99861, kind: .movie, title: "Fixture movie")
+
+    func testEpisodeOptionsKeepTheirExactIdentityQualityAndEdition() async throws {
+        let origin = try XCTUnwrap(URL(string: "https://preview.example.test"))
+        let fixture = DownloadResolverFixture([.json(["options": [
+            ["id": "edition_4k", "quality": 2160, "sizeBytes": 14_000_000_000 as Int64, "label": "4K edition", "container": "mkv"],
+            ["id": "edition_1080", "quality": 1080, "sizeBytes": 6_000_000_000 as Int64, "label": "1080p edition", "container": "mkv"],
+            ["id": "edition_1080", "quality": 1080, "sizeBytes": 6_000_000_000 as Int64, "label": "Duplicate", "container": "mkv"],
+            ["id": "wrong_tier", "quality": 720, "sizeBytes": 5_000_000_000 as Int64, "label": "Unsupported tier", "container": "mkv"]
+        ]])])
+        let resolver = CinejoyDownloadResolver(origin: origin, session: fixture.session)
+        let show = MediaItem(id: 124364, kind: .tv, title: "Fixture show")
+        let options = try await resolver.options(media: show, season: 2, episode: 3)
+        XCTAssertEqual(options.map(\.id), ["edition_4k", "edition_1080"])
+        XCTAssertEqual(options.map(\.quality), [2160, 1080])
+        XCTAssertEqual(fixture.requests.first?.url?.absoluteString,
+            "https://preview.example.test/api/media-download-options?source=cinejoy&kind=tv&id=124364&season=2&episode=3")
+    }
+
+    func testPreparingJobPollsThenReturnsTheSameEditionAsAnOfflineMP4() async throws {
+        let origin = try XCTUnwrap(URL(string: "https://preview.example.test"))
+        let pending = try JSONSerialization.data(withJSONObject: ["status": "preparing", "statusURL": "/api/cinejoy/example_job/status"])
+        let fixture = DownloadResolverFixture([
+            .body(pending, status: 202, headers: ["Content-Type": "application/json"]),
+            .json(["status": "ready", "url": "/api/cinejoy/example_job/video.mp4", "quality": 2160, "sizeBytes": 600, "container": "mp4"])
+        ])
+        let result = try await CinejoyDownloadResolver(origin: origin, session: fixture.session)
+            .resolve(media: movie, season: 1, episode: 1, quality: 2160, optionID: "edition_4k")
+        XCTAssertEqual(fixture.requests.map(\.httpMethod), ["POST", "GET"])
+        XCTAssertEqual(fixture.requests.first?.url?.absoluteString,
+            "https://preview.example.test/api/media-download?source=cinejoy&kind=movie&id=99861&quality=2160&option=edition_4k")
+        XCTAssertEqual(fixture.requests.last?.url?.path, "/api/cinejoy/example_job/status")
+        XCTAssertEqual(result.url.absoluteString, "https://preview.example.test/api/cinejoy/example_job/video.mp4")
+        XCTAssertEqual(result.providerID, "Cinejoy")
+        XCTAssertEqual(result.sourceID, "edition_4k")
+        XCTAssertEqual(result.quality, 2160)
+    }
+
+    func testRejectsUnexpectedDestinationsAndLowerResolution() async throws {
+        let origin = try XCTUnwrap(URL(string: "https://preview.example.test"))
+        XCTAssertNotNil(CinejoyDownloadResolver.previewOrigin("http://localhost:5185"))
+        XCTAssertNil(CinejoyDownloadResolver.previewOrigin("http://localhost.example.test:5185"))
+        for (url, quality) in [
+            ("https://cdn.example.test/api/cinejoy/example_job/video.mp4", 2160),
+            ("/api/cinejoy/example_job/video.mkv", 2160),
+            ("/api/cinejoy/example_job/video.mp4", 1080)
+        ] {
+            let fixture = DownloadResolverFixture([.json(["status": "ready", "url": url, "quality": quality,
+                "sizeBytes": 600, "container": "mp4"])])
+            do {
+                _ = try await CinejoyDownloadResolver(origin: origin, session: fixture.session)
+                    .resolve(media: movie, season: 1, episode: 1, quality: 2160, optionID: "edition_4k")
+                XCTFail("Unexpected file was accepted")
+            } catch let error as MediaDownloadResolutionError {
+                XCTAssertEqual(error, .invalidResponse)
+            }
+        }
+    }
+}
+
 private actor DownloadSourceValidationProbe {
     private var urls: [URL] = []
     func record(_ url: URL) { urls.append(url) }

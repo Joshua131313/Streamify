@@ -12,10 +12,11 @@ struct CatalogDownloadDescriptor: Codable, Sendable {
     let season: Int
     let episode: Int
     let episodeTitle: String?
+    var animeIdentity: AnimeFileIdentity? = nil
     var isEpisode: Bool { kind == MediaKind.tv.rawValue || kind == MediaKind.anime.rawValue }
     var episodeLabel: String { kind == MediaKind.anime.rawValue ? "Episode \(episode)" : "S\(season) E\(episode)" }
     var media: MediaItem? {
-        guard id > 0, let kind = MediaKind(rawValue: kind), kind != .anime else { return nil }
+        guard id > 0, let kind = MediaKind(rawValue: kind) else { return nil }
         return MediaItem(id: id, kind: kind, title: title)
     }
 }
@@ -89,6 +90,14 @@ struct DownloadItem: Identifiable, Codable, Sendable {
     }
     func sourceNeedsRefresh(now: Date = Date()) -> Bool {
         sourceExpiresAt.map { $0.timeIntervalSince(now) < 30 } ?? false
+    }
+    var transferURL: URL? {
+        guard let source else { return nil }
+        if sourceProviderID == CinejoyDownloadResolver.providerID {
+            guard let url = URL(string: source), CinejoyDownloadResolver.acceptsPreparedFile(url) else { return nil }
+            return url
+        }
+        return secureURL(source)
     }
     var posterFileURL: URL? {
         guard let posterFileName, let directory = try? DownloadFiles.directory() else { return nil }
@@ -307,7 +316,7 @@ final class DownloadStore: ObservableObject {
         switch media.kind {
         case .movie: return "movie:\(media.id)"
         case .tv: return "tv:\(media.id):\(season):\(episode)"
-        case .anime: return "anime:\(media.id)"
+        case .anime: return "anime:\(media.id):\(episode)"
         }
     }
 
@@ -318,8 +327,12 @@ final class DownloadStore: ObservableObject {
 
     @discardableResult
     func add(resolved: ResolvedMediaDownload, media: MediaItem, season: Int = 1, episode: Int = 1, episodeTitle: String? = nil, replacingDownloadID: UUID? = nil) throws -> UUID {
-        guard media.kind != .anime, media.id > 0 else { throw DownloadError.unsupportedMedia }
+        guard media.id > 0 else { throw DownloadError.unsupportedMedia }
         guard media.kind == .movie || season > 0 && episode > 0 else { throw DownloadError.invalidEpisode }
+        if media.kind == .anime {
+            guard season == 1, resolved.animeIdentity?.isValid == true,
+                  resolved.transport == .progressiveFile else { throw DownloadError.unsupportedMedia }
+        }
         let key = Self.catalogKey(media: media, season: season, episode: episode)
         let existing = items.first(where: { $0.catalogKey == key })
         if let replacingDownloadID, existing?.id != replacingDownloadID { throw DownloadError.fileUnavailable }
@@ -327,7 +340,12 @@ final class DownloadStore: ObservableObject {
             return existing.id
         }
         let url: URL
-        if resolved.transport == .hlsVOD {
+        if resolved.providerID == CinejoyDownloadResolver.providerID {
+            guard resolved.transport == .progressiveFile, [1080, 2160].contains(resolved.quality),
+                  let optionID = resolved.sourceID, CinejoyDownloadOption.validID(optionID),
+                  CinejoyDownloadResolver.acceptsPreparedFile(resolved.url) else { throw DownloadError.unsupportedFile }
+            url = resolved.url
+        } else if resolved.transport == .hlsVOD {
             guard let source = resolved.hlsSource, source.isVOD,
                   source.masterURL == resolved.url, source.quality == resolved.quality,
                   source.audioLanguage.lowercased().hasPrefix("en"), secureURL(resolved.url.absoluteString) == resolved.url else {
@@ -336,9 +354,9 @@ final class DownloadStore: ObservableObject {
             url = resolved.url
         } else { url = try DownloadFiles.resolvedURL(resolved.url) }
         let descriptor = CatalogDownloadDescriptor(id: media.id, kind: media.kind.rawValue, title: media.title,
-            season: season, episode: episode, episodeTitle: episodeTitle)
+            season: season, episode: episode, episodeTitle: episodeTitle, animeIdentity: resolved.animeIdentity)
         let episodeName = episodeTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let title = media.kind == .movie ? media.title : "\(media.title) · S\(season) E\(episode)" + (episodeName.isEmpty ? "" : " · \(episodeName)")
+        let title = !descriptor.isEpisode ? media.title : "\(media.title) · \(descriptor.episodeLabel)" + (episodeName.isEmpty ? "" : " · \(episodeName)")
         let posterSource = (media.backdropURL ?? media.posterURL)?.absoluteString
         let id: UUID
         if let index = items.firstIndex(where: { $0.catalogKey == key }) {
@@ -419,7 +437,7 @@ final class DownloadStore: ObservableObject {
     private func retry(id: UUID, refreshingExpiredSource: Bool, excludingSource: String? = nil, staleBeforeStart: Bool = false) {
         guard let index = items.firstIndex(where: { $0.id == id }),
               items[index].status == .failed || items[index].status == .cancelled,
-              items[index].source.flatMap(secureURL) != nil else { return }
+              items[index].transferURL != nil else { return }
         let failedSource = items[index].source
         let failedHeaders = items[index].sourceHeaders ?? [:]
         let rejectedProvider: String? = excludingSource == nil ? nil : (items[index].sourceProviderID
@@ -440,6 +458,8 @@ final class DownloadStore: ObservableObject {
             // Resolve again on Retry: a saved CDN address may have expired.
             let attempt = UUID()
             let quality = items[index].quality ?? 1080
+            let isCinejoy = items[index].sourceProviderID == CinejoyDownloadResolver.providerID
+            let cinejoyOptionID = items[index].sourceID
             let hlsBarrier = items[index].transport == .hlsVOD ? hlsSession.beginCompletionBarrier() : nil
             resolutionAttempts[id] = attempt
             items[index].taskIdentifier = nil
@@ -453,14 +473,25 @@ final class DownloadStore: ObservableObject {
                     if let hlsBarrier { self?.hlsSession.endCompletionBarrier(hlsBarrier) }
                 }
                 do {
-                    let resolved = try await CatalogDownloadResolver().resolve(media: media, season: descriptor.season,
-                        episode: descriptor.episode, maximumQuality: quality,
-                        excludingSources: Set([excludingSource].compactMap { $0 }),
-                        excludingProviders: Set([rejectedProvider].compactMap { $0 }))
+                    let resolved: ResolvedMediaDownload
+                    if isCinejoy {
+                        guard let origin = CinejoyDownloadResolver.previewOrigin, let cinejoyOptionID else {
+                            throw MediaDownloadResolutionError.unavailable
+                        }
+                        resolved = try await CinejoyDownloadResolver(origin: origin).resolve(media: media,
+                            season: descriptor.season, episode: descriptor.episode, quality: quality, optionID: cinejoyOptionID)
+                    } else {
+                        resolved = try await CatalogDownloadResolver().resolve(media: media, season: descriptor.season,
+                            episode: descriptor.episode, maximumQuality: quality,
+                            excludingSources: Set([excludingSource].compactMap { $0 }),
+                            excludingProviders: Set([rejectedProvider].compactMap { $0 }),
+                            savedAnimeIdentity: descriptor.animeIdentity)
+                    }
                     try Task.checkCancellation()
                     guard let self, self.resolutionAttempts[id] == attempt,
                           let current = self.items.firstIndex(where: { $0.id == id }), self.items[current].status == .downloading else { return }
-                    guard !refreshingExpiredSource || resolved.url.absoluteString != failedSource || resolved.headers != failedHeaders
+                    guard !refreshingExpiredSource || (isCinejoy && excludingSource == nil) ||
+                            resolved.url.absoluteString != failedSource || resolved.headers != failedHeaders
                             || (staleBeforeStart && !resolved.needsRefresh) else {
                         self.items[current].status = .failed
                         self.items[current].error = failureMessage ?? "This download source is unavailable. Try again later or choose another quality."
@@ -701,10 +732,24 @@ final class DownloadStore: ObservableObject {
                 let validation = try await OfflineVideoValidation.validate(url)
                 try Task.checkCancellation()
                 guard let self, self.validationAttempts[id] == attempt,
+                      let pending = self.items.first(where: { $0.id == id }),
+                      pending.acceptsValidation(taskIdentifier: taskIdentifier, fileName: fileName) else { return }
+                let captionFile = url.deletingLastPathComponent().appendingPathComponent("captions-\(id.uuidString).txt")
+                var captions: Data?
+                if let catalog = pending.catalog, catalog.kind == MediaKind.anime.rawValue,
+                   let mapped = catalog.animeIdentity ?? AnimeDownloadCatalog.fileEpisode(id: catalog.id, episode: catalog.episode),
+                   !FileManager.default.fileExists(atPath: captionFile.path) {
+                    captions = try? await MediaDownloadResolver.animeEnglishCaptions(identity: mapped)
+                }
+                try Task.checkCancellation()
+                guard self.validationAttempts[id] == attempt,
                       let index = self.items.firstIndex(where: { $0.id == id }),
                       self.items[index].acceptsValidation(taskIdentifier: taskIdentifier, fileName: fileName) else { return }
                 if self.items[index].catalog != nil, let quality = self.items[index].quality {
                     try OfflineVideoValidation.requireQuality(quality, width: validation.width, height: validation.height)
+                }
+                if let captions, !FileManager.default.fileExists(atPath: captionFile.path) {
+                    try? captions.write(to: captionFile, options: .atomic)
                 }
                 let oldFileName = self.items[index].fileName
                 let oldHLSPackage = self.items[index].hlsPackagePath
@@ -742,6 +787,7 @@ final class DownloadStore: ObservableObject {
                 self.items[index].error = failure.downloadMessage
                 self.save()
                 if !Task.isCancelled, self.items[index].catalog?.media != nil,
+                   self.items[index].sourceProviderID != CinejoyDownloadResolver.providerID,
                    (self.items[index].automaticSourceRefreshes ?? 0) < 1,
                    failure.isCompatibilityIssue || failure == .qualityMismatch {
                     // A failed native file can only be replaced by a different
@@ -800,7 +846,7 @@ final class DownloadStore: ObservableObject {
     }
 
     private func start(_ item: DownloadItem) {
-        guard let source = item.source, let url = secureURL(source) else { return }
+        guard let url = item.transferURL else { return }
         if item.catalog != nil, item.sourceNeedsRefresh(), let index = items.firstIndex(where: { $0.id == item.id }) {
             items[index].status = .failed
             items[index].error = "This download address has expired. Retry to request a fresh source."
@@ -1205,6 +1251,10 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        if let original = task.originalRequest?.url, CinejoyDownloadResolver.acceptsPreparedFile(original) {
+            completionHandler(nil)
+            return
+        }
         completionHandler(DownloadSourceHeaders.redirected(request, from: response.url))
     }
 

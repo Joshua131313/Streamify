@@ -38,17 +38,33 @@ struct TMDBClient {
     }
 
     func catalog(path: String, kind: MediaKind? = nil, page: Int = 1, query: String = "",
-                 parameters: [String: String] = [:]) async throws -> MediaPage {
+                 parameters: [String: String] = [:], releaseScope: CatalogReleaseScope = .released) async throws -> MediaPage {
+        let scope: CatalogReleaseScope = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? releaseScope : .all
         if kind == .anime {
             return try await AnimeCatalogClient.shared.catalog(page: page, search: query,
-                topRated: path.contains("top_rated"), genre: parameters["genre"], forceReload: forceReload)
+                topRated: path.contains("top_rated"), genre: parameters["genre"], forceReload: forceReload, releaseScope: scope)
         }
         var parameters = parameters
-        parameters["page"] = String(max(1, min(500, page)))
         if !query.isEmpty { parameters["query"] = query }
-        let json = try await request(path: path, parameters: parameters)
-        return MediaPage(items: json.objects("results").compactMap { Self.media($0, kind: kind) },
-                         page: max(1, json.integer("page")), totalPages: min(500, max(1, json.integer("total_pages"))))
+        if path.hasPrefix("discover/"), let kind {
+            for (key, value) in CatalogReleasePolicy.parameters(kind: kind, scope: scope) where parameters[key] == nil { parameters[key] = value }
+        }
+        var currentPage = max(1, min(500, page))
+        // Small bounded batches avoid a blank first page when popularity feeds
+        // contain only future titles, without scanning entire catalogs.
+        for attempt in 0..<3 {
+            parameters["page"] = String(currentPage)
+            let json = try await request(path: path, parameters: parameters)
+            let items = json.objects("results").compactMap { Self.media($0, kind: kind) }
+                .filter { CatalogReleasePolicy.includes($0, scope: scope) }
+            let receivedPage = max(currentPage, json.integer("page"))
+            let totalPages = min(500, max(receivedPage, json.integer("total_pages")))
+            if !items.isEmpty || receivedPage >= totalPages || attempt == 2 {
+                return MediaPage(items: items, page: receivedPage, totalPages: totalPages)
+            }
+            currentPage = receivedPage + 1
+        }
+        throw CatalogError.invalidResponse
     }
 
     func seriesIMDbID(id: Int) async throws -> String {
@@ -65,13 +81,7 @@ struct TMDBClient {
         let json = try await request(path: "\(media.kind.rawValue)/\(media.id)",
                                      parameters: ["append_to_response": "credits,recommendations,videos"])
         let runtime = json.integer("runtime") > 0 ? json.integer("runtime") : (json["episode_run_time"] as? [Int])?.first ?? 0
-        let trailer = json.object("videos").objects("results").first {
-            $0.string("site") == "YouTube" && $0.string("type") == "Trailer"
-        }?.string("key")
-        let trailerURL = trailer.flatMap { key -> URL? in
-            guard !key.isEmpty, key.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return nil }
-            return secureURL("https://www.youtube.com/watch?v=\(key)")
-        }
+        let trailerURL = Self.youtubeTrailer(in: json)
         return MediaDetails(media: Self.media(json, kind: media.kind) ?? media,
             genres: json.objects("genres").map { CatalogGenre(id: $0.integer("id"), name: $0.string("name")) },
             runtime: runtime > 0 ? "\(runtime) min" : "",
@@ -79,7 +89,23 @@ struct TMDBClient {
                 MediaSeason(number: $0.integer("season_number"), name: $0.string("name"), count: $0.integer("episode_count"))
             }, cast: json.object("credits").objects("cast").prefix(20).map {
                 CastMember(id: $0.integer("id"), name: $0.string("name"), character: $0.string("character"), profilePath: $0.string("profile_path"))
-            }, related: json.object("recommendations").objects("results").compactMap { Self.media($0, kind: media.kind) }, trailer: trailerURL)
+            }, related: json.object("recommendations").objects("results").compactMap { Self.media($0, kind: media.kind) }
+                .filter { CatalogReleasePolicy.isReleased($0) }, trailer: trailerURL)
+    }
+
+    func trailer(_ media: MediaItem) async throws -> URL? {
+        if media.kind == .anime { return try await AnimeCatalogClient.shared.details(id: media.id).trailer }
+        let json = try await request(path: "\(media.kind.rawValue)/\(media.id)", parameters: ["append_to_response": "videos"])
+        return Self.youtubeTrailer(in: json)
+    }
+
+    private static func youtubeTrailer(in json: CatalogJSON) -> URL? {
+        let trailers = json.object("videos").objects("results").filter {
+            $0.string("site") == "YouTube" && $0.string("type") == "Trailer"
+                && $0.string("key").range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil
+        }
+        guard let trailer = trailers.first(where: { $0["official"] as? Bool == true }) ?? trailers.first else { return nil }
+        return secureURL("https://www.youtube.com/watch?v=\(trailer.string("key"))")
     }
 
     func episodes(media: MediaItem, season: Int) async throws -> [MediaEpisode] {
@@ -91,10 +117,36 @@ struct TMDBClient {
         }
     }
 
+    func verifiedAnimeEpisode(series: Int, tvdbEpisode: Int) async throws -> AnimeFileIdentity {
+        let json = try await request(path: "find/\(tvdbEpisode)", parameters: ["external_source": "tvdb_id"])
+        let matches = json.objects("tv_episode_results").filter {
+            $0.integer("id") > 0 && $0.integer("show_id") == series && $0.string("media_type") == "tv_episode"
+        }
+        guard matches.count == 1, let result = matches.first else { throw MediaDownloadResolutionError.unverifiedAnimeEpisode }
+        let identity = AnimeFileIdentity(id: series, season: result.integer("season_number"), episode: result.integer("episode_number"))
+        guard identity.isValid, identity.kind == .tv else { throw MediaDownloadResolutionError.unverifiedAnimeEpisode }
+        return identity
+    }
+
+    func verifiesAnimeMovie(id: Int, imdb: String) async throws -> Bool {
+        let json = try await request(path: "movie/\(id)/external_ids")
+        return json.integer("id") == id && json.string("imdb_id") == imdb
+    }
+
     func genres(kind: MediaKind) async throws -> [CatalogGenre] {
         if kind == .anime { return [] }
         return try await request(path: "genre/\(kind.rawValue)/list").objects("genres").map {
             CatalogGenre(id: $0.integer("id"), name: $0.string("name"))
+        }
+    }
+
+    func providerLogoPaths(kind: MediaKind) async throws -> [Int: String] {
+        guard kind != .anime else { return [:] }
+        let response = try await request(path: "watch/providers/\(kind.rawValue)", parameters: ["watch_region": "US"])
+        return response.objects("results").reduce(into: [:]) { logos, provider in
+            let id = provider.integer("provider_id")
+            let path = provider.string("logo_path")
+            if id > 0, path.hasPrefix("/") { logos[id] = path }
         }
     }
 
@@ -124,7 +176,8 @@ struct TMDBClient {
             return titles
         }
         try Task.checkCancellation()
-        return .merging(overview: json.string("overview"), base: base, additional: additional,
+        return .merging(overview: json.string("overview"), base: base.filter { CatalogReleasePolicy.isReleased($0) },
+                        additional: additional.filter { CatalogReleasePolicy.isReleased($0) },
                         unavailableCount: includes.count - additional.count)
     }
 
@@ -132,7 +185,7 @@ struct TMDBClient {
         let json = try await request(path: "person/\(id)", parameters: ["append_to_response": "combined_credits"])
         var seen = Set<String>()
         let credits = json.object("combined_credits").objects("cast").compactMap { Self.media($0) }
-            .filter { seen.insert($0.key).inserted }.sorted { $0.rating > $1.rating }
+            .filter { CatalogReleasePolicy.isReleased($0) && seen.insert($0.key).inserted }.sorted { $0.rating > $1.rating }
         return PersonDetails(name: json.string("name"), profilePath: json.string("profile_path"),
             biography: json.string("biography"), birthday: json.string("birthday"), birthplace: json.string("place_of_birth"), credits: credits)
     }
@@ -187,7 +240,7 @@ struct TMDBClient {
         let genreIDs = json["genre_ids"] as? [Int] ?? json.objects("genres").map { $0.integer("id") }
         return MediaItem(id: json.integer("id"), kind: resolvedKind, title: title, overview: json.string("overview"),
             posterPath: json.string("poster_path"), backdropPath: json.string("backdrop_path"), rating: json.decimal("vote_average"),
-            releaseDate: json.string("release_date").isEmpty ? json.string("first_air_date") : json.string("release_date"), genreIDs: genreIDs)
+            releaseDate: json.string(resolvedKind == .tv ? "first_air_date" : "release_date"), genreIDs: genreIDs)
     }
 }
 
@@ -217,13 +270,17 @@ actor AnimeCatalogClient {
     private let responses = ResponseMemoryCache(entryLimit: 80, byteLimit: 8 * 1024 * 1024)
     private var nextRequestAt = Date.distantPast
 
-    func catalog(page: Int, search: String, topRated: Bool, genre: String?, forceReload: Bool = false) async throws -> MediaPage {
+    func catalog(page: Int, search: String, topRated: Bool, genre: String?, forceReload: Bool = false,
+                 releaseScope: CatalogReleaseScope = .released) async throws -> MediaPage {
+        let scope: CatalogReleaseScope = search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? releaseScope : .all
         let sort = topRated ? "SCORE_DESC" : "POPULARITY_DESC"
-        let query = "query($page:Int,$search:String,$genre:String){Page(page:$page,perPage:24){pageInfo{hasNextPage} media(type:ANIME,isAdult:false,search:$search,genre:$genre,sort:\(sort)){\(fields)}}}"
+        let availability = scope == .released ? ",status_not:NOT_YET_RELEASED" : ""
+        let query = "query($page:Int,$search:String,$genre:String){Page(page:$page,perPage:24){pageInfo{hasNextPage} media(type:ANIME,isAdult:false,search:$search,genre:$genre,sort:\(sort)\(availability)){\(fields)}}}"
         let data = try await request(query: query, variables: ["page": max(1, page), "search": search.isEmpty ? NSNull() : search as Any,
             "genre": genre.map { $0 as Any } ?? NSNull()], forceReload: forceReload).object("Page")
         let hasNext = data.object("pageInfo")["hasNextPage"] as? Bool ?? false
-        return MediaPage(items: data.objects("media").compactMap(Self.media), page: max(1, page), totalPages: max(1, page) + (hasNext ? 1 : 0))
+        return MediaPage(items: data.objects("media").compactMap(Self.media).filter { CatalogReleasePolicy.includes($0, scope: scope) },
+            page: max(1, page), totalPages: max(1, page) + (hasNext ? 1 : 0))
     }
 
     func details(id: Int) async throws -> MediaDetails {
@@ -290,11 +347,13 @@ actor AnimeCatalogClient {
         guard json.integer("id") > 0 else { return nil }
         let title = json.object("title")
         let name = title.string("english").isEmpty ? title.string("romaji") : title.string("english")
-        let year = json.object("startDate").integer("year")
+        let start = json.object("startDate")
+        let year = start.integer("year"), month = start.integer("month"), day = start.integer("day")
+        let releaseDate = year > 0 && month > 0 && day > 0 ? String(format: "%04d-%02d-%02d", year, month, day) : (year > 0 ? String(year) : "")
         return MediaItem(id: json.integer("id"), kind: .anime, title: name,
             overview: json.string("description").replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression),
             posterPath: json.object("coverImage").string("extraLarge").isEmpty ? json.object("coverImage").string("large") : json.object("coverImage").string("extraLarge"), backdropPath: json.string("bannerImage"),
-            rating: json.decimal("averageScore") / 10, releaseDate: year > 0 ? String(year) : "")
+            rating: json.decimal("averageScore") / 10, releaseDate: releaseDate, catalogReleaseStatus: json.string("status"))
     }
 
     private static func episodeCount(_ json: CatalogJSON) -> Int {

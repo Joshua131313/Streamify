@@ -124,6 +124,33 @@ final class StreamFreeProviderTests: XCTestCase {
         XCTAssertEqual(values.first?.url.host, "streamfree.top")
     }
 
+    func testCollegeCatalogMainAndLiveAlternatesSurviveAnEmptySourceList() async throws {
+        for league in [SportsLeague.ncaam, .ncaaw] {
+            let fixture = StreamFreeFixture(.catalogSourcesEmpty, league: league)
+            let streams = try await StreamFreeProvider(session: fixture.session, now: { StreamFreeSnapshots.now })
+                .streams(StreamFreeSnapshots.game(league))
+            let prefix = "https://streamfree.top/embed/basketball/" + StreamFreeSnapshots.key(for: league)
+            XCTAssertEqual(streams.map(\.url.absoluteString), [prefix, prefix + "1080p2"])
+            XCTAssertEqual(fixture.requests.count, 2)
+            XCTAssertTrue(fixture.requests.allSatisfy { $0.url?.path.hasPrefix("/api/") == true })
+        }
+    }
+
+    func testUnavailableSourceListKeepsOnlyIndependentlyAdvertisedPlayers() async throws {
+        let fixture = StreamFreeFixture(.catalogSourcesDenied, league: .ncaam)
+        let streams = try await StreamFreeProvider(session: fixture.session, now: { StreamFreeSnapshots.now })
+            .streams(StreamFreeSnapshots.game(.ncaam))
+        XCTAssertEqual(streams.count, 2)
+        let unsafe = StreamFreeFixture(.catalogUnsafeMain, league: .ncaam)
+        do {
+            _ = try await StreamFreeProvider(session: unsafe.session, now: { StreamFreeSnapshots.now })
+                .streams(StreamFreeSnapshots.game(.ncaam))
+            XCTFail("An iframe for another game must not hide the source-list failure.")
+        } catch {
+            guard case .unavailable(403)? = error as? SportsServiceError else { return XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
     func testChangedSourceKeyIsRejectedInsteadOfStartingAnotherGame() async throws {
         let fixture = StreamFreeFixture(.wrongSourceKey)
         do {
@@ -157,6 +184,18 @@ final class StreamFreeProviderTests: XCTestCase {
         catch { XCTAssertTrue(error is CancellationError || (error as? URLError)?.code == .cancelled) }
         await fulfillment(of: [fixture.stopped], timeout: 2)
         XCTAssertEqual(fixture.requests.count, 1)
+    }
+
+    func testCancellingSourceRefreshCannotReturnTheCatalogFallback() async throws {
+        let fixture = StreamFreeFixture(.pendingSources, league: .ncaam)
+        let provider = StreamFreeProvider(session: fixture.session, now: { StreamFreeSnapshots.now })
+        let task = Task { try await provider.streams(StreamFreeSnapshots.game(.ncaam)) }
+        await fulfillment(of: [fixture.started], timeout: 2)
+        task.cancel()
+        do { _ = try await task.value; XCTFail("Cancellation must stop the lookup even with an advertised iframe.") }
+        catch { XCTAssertTrue(error is CancellationError || (error as? URLError)?.code == .cancelled) }
+        await fulfillment(of: [fixture.stopped], timeout: 2)
+        XCTAssertEqual(fixture.requests.count, 2)
     }
 }
 
@@ -192,7 +231,11 @@ private enum StreamFreeSnapshots {
 }
 
 private final class StreamFreeFixture {
-    enum Mode { case success, sourceObjects, changingSources, unrelated, emptySources, partialSources, wrongSourceKey, sourceHTTP(Int), transport(URLError.Code), pendingCatalog }
+    enum Mode {
+        case success, sourceObjects, changingSources, unrelated, emptySources, partialSources, wrongSourceKey
+        case sourceHTTP(Int), transport(URLError.Code), pendingCatalog
+        case catalogSourcesEmpty, catalogSourcesDenied, catalogUnsafeMain, pendingSources
+    }
     let session: URLSession
     private let id = UUID().uuidString
     private let scenario: StreamFreeScenario
@@ -232,9 +275,27 @@ private final class StreamFreeScenario {
             if case .pendingCatalog = mode { started.fulfill(); return nil }
             var item = StreamFreeSnapshots.item(StreamFreeSnapshots.game(league))
             if case .unrelated = mode { item["name"] = "Other Team vs Another Team" }
+            switch mode {
+            case .catalogSourcesEmpty, .catalogSourcesDenied, .pendingSources:
+                let path = "/embed/\(league.sport)/\(key)"
+                item["iframe"] = "https://strmfree.st" + path
+                item["additional_sources"] = [
+                    ["url": "https://strmfree.st" + path + "1080p2", "live": true],
+                    ["url": "https://strmfree.st" + path + "720p3", "live": false],
+                    ["url": "https://streamfree.top" + path, "live": true],
+                    ["url": "https://other.example" + path + "1080p4", "live": true],
+                    ["url": "https://strmfree.st/embed/\(league.sport)/another-game", "live": true],
+                ]
+            case .catalogUnsafeMain:
+                item["iframe"] = "https://strmfree.st/embed/\(league.sport)/another-game"
+            default: break
+            }
             object = ["count": 1, "streams": [item]]
         } else if url.path == "/api/v1/sources/" + key {
             if case .sourceHTTP(let status) = mode { return (status, Data("{}".utf8)) }
+            if case .catalogSourcesDenied = mode { return (403, Data("{}".utf8)) }
+            if case .catalogUnsafeMain = mode { return (403, Data("{}".utf8)) }
+            if case .pendingSources = mode { started.fulfill(); return nil }
             sourceCalls += 1
             let variant: String
             if case .changingSources = mode, sourceCalls > 1 { variant = "720p2" } else { variant = "1080p3" }
@@ -243,9 +304,11 @@ private final class StreamFreeScenario {
             if case .sourceObjects = mode {
                 sources = [["quality": "FHD", "url": "https://strmfree.st" + path],
                     ["quality": "SD", "url": "https://strmfree.st/embed/\(league.sport)/\(key)540p"],
+                    ["quality": "SD", "url": "https://strmfree.st/embed/\(league.sport)/\(key)360p5", "live": false],
                     "https://streamfree.top" + path, ["url": "https://unrelated.example/player"], ["url": 42], ["quality": "FHD"]]
             }
             if case .emptySources = mode { sources = [] }
+            if case .catalogSourcesEmpty = mode { sources = [] }
             if case .partialSources = mode {
                 sources += ["https://streamfree.top" + path, "https://other.example" + path, "http://strmfree.st" + path,
                     "https://user:secret@streamfree.top" + path, NSNull(), 4]
@@ -254,7 +317,13 @@ private final class StreamFreeScenario {
         } else { throw URLError(.unsupportedURL) }
         return (200, try JSONSerialization.data(withJSONObject: object))
     }
-    func stop() { if case .pendingCatalog = mode { stopped.fulfill() } }
+    func stop(_ request: URLRequest) {
+        switch mode {
+        case .pendingCatalog where request.url?.path == "/api/v1/streams": stopped.fulfill()
+        case .pendingSources where request.url?.path.hasPrefix("/api/v1/sources/") == true: stopped.fulfill()
+        default: break
+        }
+    }
 }
 
 private final class StreamFreeProtocol: URLProtocol {
@@ -278,5 +347,5 @@ private final class StreamFreeProtocol: URLProtocol {
             client?.urlProtocolDidFinishLoading(self)
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
-    override func stopLoading() { scenario?.stop() }
+    override func stopLoading() { scenario?.stop(request) }
 }

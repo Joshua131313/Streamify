@@ -12,6 +12,9 @@ final class DownloadCatalogTests: XCTestCase {
         XCTAssertEqual(DownloadStore.catalogKey(media: show, season: 2, episode: 3), "tv:123:2:3")
         XCTAssertNotEqual(DownloadStore.catalogKey(media: show, season: 2, episode: 3), DownloadStore.catalogKey(media: show, season: 2, episode: 4))
         XCTAssertNotEqual(DownloadStore.catalogKey(media: movie), DownloadStore.catalogKey(media: show))
+        let anime = MediaItem(id: 123, kind: .anime, title: "Anime")
+        XCTAssertEqual(DownloadStore.catalogKey(media: anime, episode: 2), "anime:123:2")
+        XCTAssertNotEqual(DownloadStore.catalogKey(media: anime, episode: 1), DownloadStore.catalogKey(media: anime, episode: 2))
     }
 
     func testOldMetadataDecodesWithoutCatalogFieldsAndKeepsFiles() throws {

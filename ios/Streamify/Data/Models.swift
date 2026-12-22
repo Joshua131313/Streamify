@@ -21,12 +21,14 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var rating: Double
     var releaseDate: String
     var genreIDs: [Int]
+    var catalogReleaseStatus: String?
 
     init(id: Int, kind: MediaKind, title: String, overview: String = "", posterPath: String = "",
-         backdropPath: String = "", rating: Double = 0, releaseDate: String = "", genreIDs: [Int] = []) {
+         backdropPath: String = "", rating: Double = 0, releaseDate: String = "", genreIDs: [Int] = [], catalogReleaseStatus: String? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.overview = overview
         self.posterPath = posterPath; self.backdropPath = backdropPath; self.rating = rating
         self.releaseDate = releaseDate; self.genreIDs = genreIDs
+        self.catalogReleaseStatus = catalogReleaseStatus
     }
     var key: String { "\(kind.rawValue):\(id)" }
     var year: String { String(releaseDate.prefix(4)) }

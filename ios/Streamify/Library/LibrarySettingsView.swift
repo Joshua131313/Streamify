@@ -1,5 +1,107 @@
 import SwiftUI
 import GoogleSignInSwift
+import CoreImage.CIFilterBuiltins
+
+@MainActor
+private struct AccountDeviceLinkView: View {
+    let approving: Bool
+    @EnvironmentObject private var account: AccountSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var code = ""
+    @State private var pairing: DeviceLinkAPI.Pairing?
+    @State private var busy = false
+    @State private var approved = false
+    @State private var error: String?
+
+    private var normalizedCode: String {
+        String(code.uppercased().filter { "23456789ABCDEFGHJKLMNPQRSTUVWXYZ".contains($0) }.prefix(10))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if approved {
+                        Label("Device approved", systemImage: "checkmark.circle.fill").font(.headline)
+                        Text("Return to your TV to finish signing in.").foregroundStyle(AppTheme.muted)
+                    } else if approving {
+                        Text("Only approve if the code matches the one on your TV.")
+                        TextField("Code shown on your TV", text: $code)
+                            .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                            .padding(14).streamifyControlSurface()
+                        if let email = account.identity?.email { Text("Approve as \(email)").font(.subheadline).foregroundStyle(AppTheme.muted) }
+                        Button("Approve device") { submit() }
+                            .buttonStyle(PrimaryButtonStyle()).disabled(busy || normalizedCode.count != 10)
+                    } else if let pairing {
+                        if let image = qr(for: pairing) {
+                            Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(width: 160, height: 160)
+                                .padding(10).background(.white, in: RoundedRectangle(cornerRadius: 10))
+                                .accessibilityLabel("Scan to approve this device on your phone")
+                        }
+                        Text("Scan the QR code or open streamify.watch/link-device on your phone and enter this code.")
+                        Text(pairing.displayedCode).font(.title.monospaced().bold()).textSelection(.enabled)
+                        Text("Waiting for approval…").foregroundStyle(AppTheme.muted)
+                    } else {
+                        Text("Use your phone to sign into Streamify on this device.")
+                        Button("Get sign-in code") { submit() }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
+                    }
+                    if busy { ProgressView() }
+                    if let error { Text(error).foregroundStyle(AppTheme.accent) }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
+            }.background(AppTheme.canvas).foregroundStyle(AppTheme.foreground)
+                .navigationTitle(approving ? "Link a device" : "Sign in with your phone").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(approved ? "Done" : "Close") { dismiss() } } }
+        }
+        .task(id: pairing?.code) { if let pairing { await poll(pairing) } }
+        .onDisappear {
+            if let pairing {
+                Task { let _: DeviceLinkAPI.Status? = try? await DeviceLinkAPI.send("cancel", code: pairing.code, secret: pairing.secret) }
+            }
+        }
+    }
+
+    private func submit() {
+        guard !busy else { return }
+        busy = true; error = nil
+        Task {
+            defer { busy = false }
+            do {
+                if approving {
+                    try await account.approveDevice(code: normalizedCode)
+                    approved = true
+                } else {
+                    pairing = try await DeviceLinkAPI.send("start")
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func poll(_ session: DeviceLinkAPI.Pairing) async {
+        do {
+            while Date().timeIntervalSince1970 * 1000 < session.expiresAt {
+                try await Task.sleep(for: .seconds(Int64(session.interval)))
+                let response: DeviceLinkAPI.Status
+                do { response = try await DeviceLinkAPI.send("poll", code: session.code, secret: session.secret) }
+                catch is URLError { try Task.checkCancellation(); continue }
+                if response.status == "approved", let token = response.token {
+                    try Task.checkCancellation()
+                    await account.signInWithDevice(token: token)
+                    if account.identity != nil { pairing = nil; dismiss(); return }
+                    throw DeviceLinkError(status: 503)
+                }
+            }
+            throw DeviceLinkError(status: 410)
+        } catch is CancellationError { }
+        catch { self.error = error.localizedDescription; pairing = nil }
+    }
+
+    private func qr(for session: DeviceLinkAPI.Pairing) -> UIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data("https://streamify.watch/link-device#code=\(session.displayedCode)".utf8)
+        guard let output = filter.outputImage, let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return UIImage(cgImage: image)
+    }
+}
 
 @MainActor
 struct LibraryView: View {
@@ -15,7 +117,7 @@ struct LibraryView: View {
     @State private var showDownloads = false
 
     private func matches(_ media: MediaItem) -> Bool {
-        (kind == nil || media.kind == kind) && (query.isEmpty || media.title.localizedCaseInsensitiveContains(query))
+        (kind == nil || media.kind == kind) && (query.isEmpty ? CatalogReleasePolicy.isReleased(media) : media.title.localizedCaseInsensitiveContains(query))
     }
 
     var body: some View {
@@ -212,6 +314,7 @@ struct AccountView: View {
     @State private var password = ""
     @State private var registering = false
     @State private var confirmReload = false
+    @State private var deviceLinkOpen = false
     private enum AccountField: Hashable { case email, password }
     @FocusState private var focusedField: AccountField?
     var body: some View {
@@ -255,6 +358,9 @@ struct AccountView: View {
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .scrollDismissesKeyboard(.interactively)
         .onDisappear { password = "" }
+        .sheet(isPresented: $deviceLinkOpen) {
+            AccountDeviceLinkView(approving: account.identity != nil).environmentObject(account)
+        }
         .confirmationDialog("Reload account profiles?", isPresented: $confirmReload, titleVisibility: .visible) {
             Button("Reload account profiles") { Task { await profiles.reloadCloudProfiles() } }
         } message: { Text("This replaces pending profile preferences with the account’s saved version. A local recovery copy is kept. Watch history and playback progress sync separately.") }
@@ -265,6 +371,8 @@ struct AccountView: View {
             if let identity = account.identity {
                 Label(identity.email ?? "Signed in", systemImage: "person.crop.circle.badge.checkmark")
                     .font(.headline).accessibilityIdentifier("account-email-label")
+                Button("Link a TV or another device") { deviceLinkOpen = true }
+                    .buttonStyle(SecondaryButtonStyle()).disabled(account.isWorking)
                 Text(profiles.syncStatus.title).font(.subheadline).foregroundStyle(AppTheme.muted)
                     .accessibilityIdentifier("account-sync-status")
                 switch profiles.syncStatus {
@@ -289,6 +397,10 @@ struct AccountView: View {
                     Task { password = ""; await account.signInWithGoogle() }
                 }.frame(maxWidth: .infinity, minHeight: 48)
                     .accessibilityIdentifier("account-google-sign-in")
+                if !registering {
+                    Button("Sign in with your phone") { deviceLinkOpen = true }
+                        .buttonStyle(SecondaryButtonStyle()).disabled(account.isWorking)
+                }
                 HStack(spacing: 12) {
                     Rectangle().fill(AppTheme.border).frame(height: 1)
                     Text("or use email").font(.caption).foregroundStyle(AppTheme.muted).fixedSize()

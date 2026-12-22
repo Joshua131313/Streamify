@@ -11,14 +11,20 @@ final class CatalogPlayerChromeTests: XCTestCase {
         let credential = CatalogCredentialSync(packagedDefault: "", syncEnabled: false)
         let first = SettingsStore(defaults: defaults, profileKey: "one", catalogCredential: credential)
         let second = SettingsStore(defaults: defaults, profileKey: "two", catalogCredential: credential)
-        first.setCatalogPlaybackPreference("streamex", for: "provider")
+        first.rememberCatalogPlayback(mode: "original", providerKey: "provider.original", provider: "vidy")
+        first.rememberCatalogPlayback(mode: "streamify", providerKey: "provider.streamify", provider: "streamex")
         first.setCatalogPlaybackPreference("streamex", for: "lastNative")
-        first.setCatalogPlaybackPreference("streamify", for: "mode")
+        XCTAssertEqual(first.catalogPlaybackPreference("provider.original"), "vidy")
+        XCTAssertEqual(first.catalogPlaybackPreference("provider.streamify"), "streamex")
         XCTAssertNil(second.catalogPlaybackPreference("provider"))
+        XCTAssertNil(second.catalogPlaybackPreference("provider.streamify"))
         first.serverID = "framex"
         XCTAssertEqual(first.catalogPlaybackPreference("provider"), "framex")
+        XCTAssertNil(first.catalogPlaybackPreference("provider.original"))
+        XCTAssertNil(first.catalogPlaybackPreference("provider.streamify"))
+        first.rememberCatalogPlayback(mode: "original", providerKey: "provider.original", provider: "vidy")
         first.discardProfilePreferences()
-        for key in ["provider", "mode", "lastNative"] {
+        for key in ["provider", "mode", "lastNative", "provider.original", "provider.streamify"] {
             XCTAssertNil(first.catalogPlaybackPreference(key))
         }
     }

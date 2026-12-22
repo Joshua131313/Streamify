@@ -131,6 +131,42 @@ final class BrowseModel: ObservableObject {
     }
 }
 
+struct CatalogWatchProvider: Identifiable {
+    let id: Int
+    let name: String
+    let shortName: String
+
+    private init(_ id: Int, _ name: String, _ shortName: String) {
+        self.id = id
+        self.name = name
+        self.shortName = shortName
+    }
+
+    static let featured: [Self] = [
+        .init(8, "Netflix", "N"),
+        .init(9, "Amazon Prime Video", "Prime"),
+        .init(337, "Disney Plus", "Disney+"),
+        .init(350, "Apple TV+", "Apple TV"),
+        .init(15, "Hulu", "Hulu"),
+        .init(1899, "HBO Max", "Max"),
+        .init(2303, "Paramount Plus", "Paramount+")
+    ]
+
+    static let browse: [Self] = featured + [
+        .init(386, "Peacock Premium", "Peacock"),
+        .init(283, "Crunchyroll", "Crunchyroll"),
+        .init(520, "Discovery+", "Discovery+"),
+        .init(99, "Shudder", "Shudder"),
+        .init(151, "BritBox", "BritBox"),
+        .init(258, "Criterion Channel", "Criterion"),
+        .init(11, "MUBI", "MUBI"),
+        .init(188, "YouTube Premium", "YouTube"),
+        .init(207, "The Roku Channel", "Roku"),
+        .init(73, "Tubi TV", "Tubi"),
+        .init(300, "Pluto TV", "Pluto TV")
+    ]
+}
+
 @MainActor
 struct BrowseView: View {
     var initialKind: MediaKind? = nil
@@ -144,22 +180,26 @@ struct BrowseView: View {
     @State private var query = ""
     @State private var genre = 0
     @State private var animeGenre = ""
-    @State private var provider = 0
+    @State private var provider: Int
     @State private var topRated = false
     @State private var revision = 0
     @State private var showSearch = false
     @State private var loadedGenreKey = ""
     @State private var handledRevision = 0
     @Namespace private var searchTransition
-    private let providers = [(0, "All providers"), (8, "Netflix"), (9, "Prime Video"), (337, "Disney+"), (350, "Apple TV"), (15, "Hulu"), (531, "Paramount+")]
     private let animeGenres = ["Action", "Adventure", "Comedy", "Drama", "Fantasy", "Romance", "Sci-Fi", "Sports", "Thriller"]
 
-    init(initialKind: MediaKind? = nil, category: Bool = false) {
+    init(initialKind: MediaKind? = nil, category: Bool = false, initialProvider: CatalogWatchProvider? = nil) {
         self.initialKind = initialKind; self.category = category
         _kind = State(initialValue: initialKind)
+        _provider = State(initialValue: initialProvider?.id ?? 0)
     }
 
     private var cleanQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var selectedProviderName: String {
+        CatalogWatchProvider.browse.first { $0.id == provider }?.name ?? "All providers"
+    }
+    private var catalogProvider: Int { kind == .movie || kind == .tv ? provider : 0 }
     private var pageGutter: CGFloat { horizontalSizeClass == .regular ? 20 : 16 }
     private var requestKey: String { "\(kind?.rawValue ?? "all")-\(cleanQuery)-\(genre)-\(animeGenre)-\(provider)-\(topRated)-\(revision)-\(settings.tmdbToken)" }
 
@@ -222,7 +262,7 @@ struct BrowseView: View {
                 if !model.loading && model.error == nil && model.items.isEmpty {
                     StateMessage(symbol: "magnifyingglass", title: "No titles found", message: "Try another search or adjust your filters.").padding(.horizontal, pageGutter)
                 }
-                if model.page < model.totalPages && !model.items.isEmpty && model.error == nil {
+                if model.page > 0 && model.page < model.totalPages && model.error == nil {
                     Button("Load more") { Task { await load(first: false) } }
                         .buttonStyle(SecondaryButtonStyle()).disabled(model.loading).padding(.horizontal, pageGutter)
                 }
@@ -247,7 +287,7 @@ struct BrowseView: View {
             guard key != loadedGenreKey || model.genres.isEmpty else { return }
             if key != loadedGenreKey {
                 loadedGenreKey = key
-                genre = 0; provider = 0; animeGenre = ""
+                genre = 0; animeGenre = ""
             }
             guard let kind, kind != .anime else { model.genres = []; return }
             model.genres = []
@@ -295,14 +335,17 @@ struct BrowseView: View {
 
     private var providerMenu: some View {
         Menu {
-            Picker("Provider", selection: $provider) { ForEach(providers, id: \.0) { Text($0.1).tag($0.0) } }
-        } label: { StreamifySelectLabel(title: providers.first { $0.0 == provider }?.1 ?? "All providers") }
-            .buttonStyle(HapticPlainButtonStyle()).accessibilityLabel("Provider, \(providers.first { $0.0 == provider }?.1 ?? "All providers")")
+            Picker("Provider", selection: $provider) {
+                Text("All providers").tag(0)
+                ForEach(CatalogWatchProvider.browse) { Text($0.name).tag($0.id) }
+            }
+        } label: { StreamifySelectLabel(title: selectedProviderName) }
+            .buttonStyle(HapticPlainButtonStyle()).accessibilityLabel("Provider, \(selectedProviderName)")
     }
 
     private func load(first: Bool, forceReload: Bool = false) async {
         await model.load(client: settings.client, kind: kind, query: cleanQuery, genre: genre,
-                         animeGenre: animeGenre, provider: provider, topRated: topRated, first: first,
+                         animeGenre: animeGenre, provider: catalogProvider, topRated: topRated, first: first,
                          forceReload: forceReload, debounce: true)
     }
 }

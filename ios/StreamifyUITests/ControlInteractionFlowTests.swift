@@ -41,13 +41,12 @@ final class ControlInteractionFlowTests: XCTestCase {
             XCTAssertTrue(show.waitForExistence(timeout: 8), "Changing media type must replace this rail with series.")
             XCTAssertFalse(app.buttons["explore-\(mode)-media-movie:42"].exists)
             if mode == "provider" {
-                let provider = app.buttons["home-choice-provider"]
+                let provider = app.buttons["home-quick-provider-9"]
                 reveal(provider)
+                XCTAssertEqual(provider.label, "Amazon Prime Video")
                 provider.tap()
-                XCTAssertTrue(app.buttons["Prime"].waitForExistence(timeout: 4))
-                capture("Controls Home provider menu")
-                app.buttons["Prime"].tap()
-                XCTAssertTrue(wait { provider.label == "Provider, Prime" })
+                XCTAssertTrue(wait { provider.isSelected })
+                capture("Controls Home provider logos")
                 XCTAssertTrue(show.waitForExistence(timeout: 8))
             }
             if mode == "genre" {
@@ -65,6 +64,24 @@ final class ControlInteractionFlowTests: XCTestCase {
             capture("Controls Home \(mode) applied selections")
         }
         XCTAssertTrue(app.buttons["tab-home"].isSelected)
+    }
+
+    func testProviderShortcutOpensFilteredBrowseWithoutChangingHomeCarousel() {
+        pauseHomeCarousel()
+        let provider = app.buttons["home-choice-provider-9"]
+        reveal(provider)
+        provider.tap()
+
+        XCTAssertTrue(app.navigationBars["Browse"].waitForExistence(timeout: 8))
+        let activeFilter = app.buttons["Provider, Amazon Prime Video"]
+        XCTAssertTrue(activeFilter.waitForExistence(timeout: 8))
+        app.buttons["Series"].tap()
+        XCTAssertTrue(activeFilter.waitForExistence(timeout: 5))
+
+        app.navigationBars["Browse"].buttons.firstMatch.tap()
+        let netflix = app.buttons["home-quick-provider-8"]
+        reveal(netflix)
+        XCTAssertTrue(netflix.isSelected)
     }
 
     func testCategoryGenreProviderAndSortControlsForEveryMediaKind() {

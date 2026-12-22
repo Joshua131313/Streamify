@@ -20,8 +20,8 @@ enum SportsSourceIdentity {
         case .nfl: aliases = ["nfl", "nationalfootballleague"]
         case .cfl: aliases = ["cfl", "canadianfootballleague", "canadiancfl", "canadacfl", "greycup"]
         case .ncaaf: aliases = ["ncaaf", "cfb", "ncaafootball", "collegefootball", "ncaafbs", "ncaafcs", "ncaadivision1football"]
-        case .ncaam: aliases = ["ncaam", "ncaamb", "ncaab", "menscollegebasketball", "ncaamensbasketball", "ncaamensdivision1", "ncaadivision1mensbasketball", "ncaabasketballmen"]
-        case .ncaaw: aliases = ["ncaaw", "ncaawb", "wncaab", "womenscollegebasketball", "ncaawomensbasketball", "ncaawomensdivision1", "ncaadivision1womensbasketball", "ncaabasketballwomen"]
+        case .ncaam: aliases = ["ncaam", "ncaamb", "ncaab", "cbb", "collegebasketball", "menscollegebasketball", "ncaamensbasketball", "ncaamensdivision1", "ncaadivision1mensbasketball", "ncaabasketballmen", "ncaadivision1men", "ncaadivisionibasketballmen"]
+        case .ncaaw: aliases = ["ncaaw", "ncaawb", "wncaab", "wcbb", "womenscollegebasketball", "ncaawomensbasketball", "ncaawomensdivision1", "ncaadivision1womensbasketball", "ncaabasketballwomen", "ncaadivision1women", "ncaadivisionibasketballwomen"]
         case .nba: aliases = ["nba", "nationalbasketballassociation"]
         case .wnba: aliases = ["wnba", "womensnationalbasketballassociation"]
         case .nhl: aliases = ["nhl", "nationalhockeyleague", "nhlicehockey"]
@@ -44,7 +44,9 @@ enum SportsSourceIdentity {
             // ESPN's location alias omits it. Only this anchored prefix is optional;
             // "State", "Tech" and the rest of each school's name stay significant.
             guard game.league.isCollege else { return normalized(value) }
-            let unranked = value.replacingOccurrences(of: #"^\s*(?:(?:No\.?|#)\s*(?:[1-9]|1[0-9]|2[0-5])|\((?:[1-9]|1[0-9]|2[0-5])\))\s+"#, with: "",
+            let school = game.league == .ncaaw ? value.replacingOccurrences(of: #"\s+(?:\(W\)|W|Women(?:'s|s)?)$"#, with: "",
+                options: [.regularExpression, .caseInsensitive]) : value
+            let unranked = school.replacingOccurrences(of: #"^\s*(?:(?:No\.?|#)\s*(?:[1-9]|1[0-9]|2[0-5])|\((?:[1-9]|1[0-9]|2[0-5])\))\s+"#, with: "",
                 options: [.regularExpression, .caseInsensitive])
             let name = normalized(unranked.replacingOccurrences(of: "^\\s*university\\s+of\\s+", with: "",
                 options: [.regularExpression, .caseInsensitive]))

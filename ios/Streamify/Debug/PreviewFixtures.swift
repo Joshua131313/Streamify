@@ -140,7 +140,8 @@ enum PreviewFixtures {
     static let show = MediaItem(id: 43, kind: .tv, title: "Midnight Dispatch", overview: synopsis,
         posterPath: "/fixture-matrix.jpg", backdropPath: "/fixture-matrix.jpg", rating: 8.1, releaseDate: "2026-03-08", genreIDs: [18])
     static let anime = MediaItem(id: 44, kind: .anime, title: "Starlight Academy", overview: synopsis,
-        posterPath: "https://image.tmdb.org/fixture-harry-potter.jpg", backdropPath: "https://image.tmdb.org/fixture-harry-potter.jpg", rating: 8.6, releaseDate: "2026", genreIDs: [])
+        posterPath: "https://image.tmdb.org/fixture-harry-potter.jpg", backdropPath: "https://image.tmdb.org/fixture-harry-potter.jpg", rating: 8.6,
+        releaseDate: "2026-04-01", genreIDs: [], catalogReleaseStatus: "FINISHED")
     static var playerHTML: String {
         let nativeFullscreen = ProcessInfo.processInfo.arguments.contains("--ui-native-video-fullscreen-fixture")
         let elementFullscreen = ProcessInfo.processInfo.arguments.contains("--ui-element-fullscreen-fixture")

@@ -103,6 +103,42 @@ final class FoxTrendProviderTests: XCTestCase {
         XCTAssertEqual(sources.count, 2)
         XCTAssertEqual(state.requests.last, second)
     }
+
+    func testCollegeBasketballDiscoversOnlyThePublishedGenderAndFixture() async throws {
+        for league in [SportsLeague.ncaam, .ncaaw] {
+            let title = "UConn Huskies vs Duke Blue Devils"
+            let path = "/event/uconn-vs-duke-published"
+            let label = league == .ncaam ? "CBB" : "WCBB"
+            let game = SportsGame(eventID: "401900001", league: league, date: now, state: "in", status: "Live",
+                home: SportsTeam(id: "150", name: "Duke Blue Devils", abbreviation: "DUKE", logo: "", streamNames: ["Duke"]),
+                away: SportsTeam(id: "41", name: "UConn Huskies", abbreviation: "UCONN", logo: "", streamNames: ["UConn"]),
+                venue: "", broadcasts: "", link: "")
+            let row: [String: Any] = ["t": title, "g": label, "u": path, "w": now.timeIntervalSince1970 * 1000, "e": 0]
+            XCTAssertEqual(try FoxTrendProvider.eventPath(in: catalog(row), game: game, now: now), path)
+            var otherGender = row; otherGender["g"] = league == .ncaam ? "WCBB" : "CBB"
+            XCTAssertNil(try FoxTrendProvider.eventPath(in: catalog(otherGender), game: game, now: now))
+            let event = """
+            <section id='evHead'><div class='eh-lg'><span>\(label)</span></div><h1>\(title) Live Stream</h1></section>
+            <a class='sl-row' href='https://fxtrend.st\(path)/main/1'>Main 1</a>
+            """
+            let player = """
+            <h1>\(title)</h1><a class='sr' href='\(path)/main/1' data-e='https://trendy48.site/embed/published-college'><span class='sl'>Main 1</span></a>
+            """
+            let state = FoxTestState(responses: [FoxTrendProvider.schedule.absoluteString: try catalog(row),
+                "https://crackstreams.st" + path: event, "https://fxtrend.st" + path + "/main/1": player])
+            let key = UUID().uuidString
+            FoxTestProtocol.register(state, key: key)
+            defer { FoxTestProtocol.unregister(key) }
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [FoxTestProtocol.self]
+            config.httpAdditionalHeaders = ["X-Streamify-Fox-Test": key]
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+            let streams = try await FoxTrendProvider(session: session, now: { [now] in now }).streams(game)
+            XCTAssertEqual(streams.map(\.url.absoluteString), ["https://fxtrend.st" + path + "/main/1"])
+            XCTAssertEqual(state.requests.count, 3)
+        }
+    }
 }
 
 private final class FoxTestState: @unchecked Sendable {

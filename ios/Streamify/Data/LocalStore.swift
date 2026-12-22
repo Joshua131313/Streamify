@@ -190,8 +190,10 @@ final class SettingsStore: ObservableObject {
     @Published var serverID: String = "vidy" {
         didSet {
             // A user changing the default source explicitly overrides the last in-player selection.
-            if serverID != oldValue && !applyingPreferences {
+            if serverID != oldValue && !applyingPreferences && storageEnabled {
                 setCatalogPlaybackPreference(serverID, for: "provider")
+                defaults.removeObject(forKey: catalogPrefix + "provider.original")
+                defaults.removeObject(forKey: catalogPrefix + "provider.streamify")
             }
             persistPreferences()
         }
@@ -221,6 +223,11 @@ final class SettingsStore: ObservableObject {
     func setCatalogPlaybackPreference(_ value: String, for name: String) {
         guard storageEnabled else { return }
         defaults.set(value, forKey: catalogPrefix + name)
+    }
+    func rememberCatalogPlayback(mode: String, providerKey: String, provider: String) {
+        setCatalogPlaybackPreference(mode, for: "mode")
+        setCatalogPlaybackPreference(provider, for: "provider")
+        setCatalogPlaybackPreference(provider, for: providerKey)
     }
     private struct Preferences: Codable { let appearance: String; let serverID: String; var liveTeamAlerts: Bool? = nil }
 
@@ -268,7 +275,9 @@ final class SettingsStore: ObservableObject {
     func discardProfilePreferences() {
         storageEnabled = false
         defaults.removeObject(forKey: sportsServerKey)
-        for key in ["provider", "mode", "lastNative"] { defaults.removeObject(forKey: catalogPrefix + key) }
+        for key in ["provider", "mode", "lastNative", "provider.original", "provider.streamify"] {
+            defaults.removeObject(forKey: catalogPrefix + key)
+        }
         if let profileKey { defaults.removeObject(forKey: profileKey) }
     }
     private func persistPreferences() {

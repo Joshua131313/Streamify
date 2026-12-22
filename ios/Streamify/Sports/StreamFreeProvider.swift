@@ -21,15 +21,35 @@ struct StreamFreeProvider: Sendable {
         }) else { return [] }
         let key = selected.sportsText("stream_key")
         let category = selected.sportsText("category").lowercased()
+        var advertised: [Any] = []
+        if let main = selected["iframe"] as? String { advertised.append(main) }
+        advertised += Array((selected["additional_sources"] as? [Any] ?? []).prefix(23))
         // The exact catalog key is validated before entering an API path.
-        let response = try await object("\(Self.origin)/api/v1/sources/\(key)", cached: false)
-        guard response["stream_key"] as? String == key, let values = response["sources"] as? [Any] else {
-            throw SportsServiceError.invalidResponse
+        var values: [Any] = []
+        do {
+            let response = try await object("\(Self.origin)/api/v1/sources/\(key)", cached: false)
+            guard response["stream_key"] as? String == key, let sources = response["sources"] as? [Any] else {
+                throw SportsServiceError.invalidResponse
+            }
+            values = sources
+        } catch is CancellationError { throw CancellationError() }
+        catch let error as URLError where error.code == .cancelled { throw error }
+        catch {
+            try Task.checkCancellation()
+            // The catalog independently advertises its main player and live
+            // alternatives. Keep those if the lighter source list is unavailable.
+            guard !Self.sources(advertised, key: key, category: category, game: game).isEmpty else { throw error }
         }
         try Task.checkCancellation()
+        return Self.sources(Array((advertised + values).prefix(24)), key: key, category: category, game: game)
+    }
+
+    private static func sources(_ values: [Any], key: String, category: String, game: SportsGame) -> [SportsStream] {
         var seen = Set<URL>()
         return values.compactMap { value in
-            let raw = (value as? String) ?? ((value as? [String: Any])?["url"] as? String)
+            let item = value as? [String: Any]
+            guard item?["live"] as? Bool != false else { return nil }
+            let raw = (value as? String) ?? (item?["url"] as? String)
             guard let raw, let source = Self.normalSource(raw, key: key, category: category),
                   seen.insert(source.url).inserted else { return nil }
             let quality = source.quality.map { " · \($0)" } ?? ""

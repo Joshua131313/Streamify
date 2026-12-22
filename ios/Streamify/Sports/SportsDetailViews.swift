@@ -14,6 +14,7 @@ struct SportsGameView: View {
     @State private var streams: [SportsStream] = []
     @State private var streamsLoading = true
     @State private var streamsError: String?
+    @State private var externalBroadcast: SportsBroadcastLink?
     @State private var selectedTeam: SportsTeamResult?
     @State private var showMultiWatch = false
     @State private var showChat = false
@@ -43,7 +44,17 @@ struct SportsGameView: View {
                 if tab == "Overview" {
                     if hasStreams { watchSources }
                     else if canWatch { streamAvailability }
-                    if current.league == .cfl { cflBroadcasts }
+                    if current.league == .cfl || (current.league.isCollegeBasketball && !current.broadcastLinks.isEmpty) {
+                        officialBroadcasts
+                    }
+                    if let externalBroadcast, !current.isFinal {
+                        SportsPanel {
+                            Link(destination: externalBroadcast.url) {
+                                Label("Open \(externalBroadcast.label)", systemImage: "arrow.up.right")
+                                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44, alignment: .leading)
+                            }
+                        }
+                    }
                     overview
                 }
                 if tab == "Scoring" || tab == "Sets" {
@@ -87,6 +98,11 @@ struct SportsGameView: View {
             guard let deadline = current.postgameDeadline else { return }
             do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) } catch { return }
             expiredPostgame = deadline
+        }
+        .task(id: "\(game.id)-\(current.state)-\(revision)-\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            let link = await SportsService().watchSportsLink(for: current)
+            if !Task.isCancelled { externalBroadcast = link }
         }
         .task(id: "\(game.id)-\(revision)-\(canWatch)-\(scenePhase == .active)") {
             guard scenePhase == .active else { return }
@@ -186,16 +202,19 @@ struct SportsGameView: View {
         else { Text("No matching stream is available.").font(.caption).foregroundStyle(AppTheme.muted) }
     }
 
-    @ViewBuilder private var cflBroadcasts: some View {
+    @ViewBuilder private var officialBroadcasts: some View {
         if !current.broadcasts.isEmpty || !current.broadcastLinks.isEmpty {
             SportsPanel {
                 Text("Broadcast").font(.headline)
                 if !current.broadcasts.isEmpty { Text(current.broadcasts).font(.subheadline).foregroundStyle(AppTheme.muted) }
+                if current.league.isCollegeBasketball {
+                    Text("The official broadcaster may require a subscription.").font(.subheadline).foregroundStyle(AppTheme.muted)
+                }
                 ForEach(current.broadcastLinks) { source in
                     Link(destination: source.url) {
-                        Label(source.label, systemImage: "arrow.up.right").font(.subheadline.weight(.semibold))
+                        Label(current.league == .cfl ? source.label : "Open \(source.label)", systemImage: "arrow.up.right").font(.subheadline.weight(.semibold))
                             .frame(minHeight: 44, alignment: .leading)
-                    }.accessibilityLabel("Open \(source.label)").accessibilityIdentifier("sports-cfl-broadcast-\(source.label)")
+                    }.accessibilityLabel("Open \(source.label)").accessibilityIdentifier("sports-\(current.league == .cfl ? "cfl" : "college")-broadcast-\(source.label)")
                 }
             }
         }

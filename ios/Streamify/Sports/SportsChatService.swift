@@ -257,7 +257,13 @@ extension SportsChatBackend {
     private var remoteMessages: [SportsChatMessage] = []
     private var outbox: [String: SportsChatMessage] = [:]
     private var outboxOrder: [String] = []
-    private struct ReactionIntent { let revision = UUID(); let emoji: String?; var acknowledged = false }
+    private struct ReactionIntent {
+        let revision = UUID()
+        let emoji: String?
+        var started = false
+        var acknowledged = false
+        var snapshotMatches = false
+    }
     private var reactions: [String: ReactionIntent] = [:]
     private var reacting = Set<String>()
     private let initialResponseTimeout: Duration
@@ -297,18 +303,14 @@ extension SportsChatBackend {
             subscription = try backend.listen(room: room) { [weak self] result in
                 guard let self, self.generation == request else { return }
                 self.connectionTimeout?.cancel(); self.connectionTimeout = nil
-                self.loading = false
+                if self.loading { self.loading = false }
                 switch result {
-                case .failure(let error): self.error = error.localizedDescription
+                case .failure(let error):
+                    let description = error.localizedDescription
+                    if self.error != description { self.error = description }
                 case .success(let messages):
-                    let known = Dictionary(uniqueKeysWithValues: self.remoteMessages.map { ($0.id, $0) })
-                    self.remoteMessages = messages.map { message in
-                        var value = message
-                        if message.pending { value.votes = known[message.id]?.votes ?? [:] }
-                        return value
-                    }
-                    self.publishMessages()
-                    self.error = nil
+                    self.receiveMessages(messages)
+                    if self.error != nil { self.error = nil }
                 }
             }
         } catch { connectionTimeout?.cancel(); connectionTimeout = nil; loading = false; self.error = error.localizedDescription }
@@ -358,17 +360,21 @@ extension SportsChatBackend {
         let context = roomVersion
         reactions[messageID] = ReactionIntent(emoji: emoji)
         publishMessages()
-        actionError = nil
+        if actionError != nil { actionError = nil }
         guard reacting.insert(messageID).inserted else { return }
         defer { if roomVersion == context { reacting.remove(messageID); publishMessages() } }
         // Serialize requests for one message. Later taps stay visible while an
         // earlier request is in flight, and stale completions cannot undo them.
         while roomVersion == context, let intent = reactions[messageID], !intent.acknowledged {
+            reactions[messageID]?.started = true
             do {
                 try await backend.react(room: room, messageID: messageID, emoji: intent.emoji)
                 guard roomVersion == context else { return }
-                if reactions[messageID]?.revision == intent.revision {
-                    reactions[messageID]?.acknowledged = true; failedAction = nil; break
+                if let current = reactions[messageID], current.revision == intent.revision {
+                    if current.snapshotMatches { reactions.removeValue(forKey: messageID) }
+                    else { reactions[messageID]?.acknowledged = true }
+                    failedAction = nil
+                    break
                 }
             } catch {
                 guard roomVersion == context else { return }
@@ -384,11 +390,31 @@ extension SportsChatBackend {
         else if let id = outboxOrder.first(where: { outbox[$0]?.deliveryError != nil }) { await retrySend(id) }
         else { await send() }
     }
+    private func receiveMessages(_ messages: [SportsChatMessage]) {
+        let uid = backend.currentUserID ?? userID ?? "local-self"
+        let previous = Dictionary(uniqueKeysWithValues: remoteMessages.map { ($0.id, $0) })
+        remoteMessages = messages.map { message in
+            if message.pending {
+                // A reaction marks the entire document as pending. Keep the
+                // existing delivered row while its reaction overlay is visible.
+                if let confirmed = previous[message.id], !confirmed.pending { return confirmed }
+                var value = message
+                value.votes = previous[message.id]?.votes ?? [:]
+                return value
+            }
+            if let intent = reactions[message.id], intent.started {
+                let matches = message.votes[uid] == intent.emoji
+                if matches && intent.acknowledged { reactions.removeValue(forKey: message.id) }
+                else { reactions[message.id]?.snapshotMatches = matches }
+            }
+            return message
+        }
+        publishMessages()
+    }
     private func publishMessages() {
         let uid = backend.currentUserID ?? userID ?? "local-self"
         for message in remoteMessages where !message.pending {
             if let local = outbox[message.id], !local.pending { outbox.removeValue(forKey: message.id) }
-            if let intent = reactions[message.id], intent.acknowledged, message.votes[uid] == intent.emoji { reactions.removeValue(forKey: message.id) }
         }
         outboxOrder.removeAll { outbox[$0] == nil }
         let ids = Set(remoteMessages.map(\.id))
@@ -396,11 +422,12 @@ extension SportsChatBackend {
             outbox[message.id].map { message.delivery(pending: $0.pending, error: $0.deliveryError) } ?? message
         }
         values += outboxOrder.filter { !ids.contains($0) }.compactMap { outbox[$0] }
-        messages = values.map { message in
+        let visible = values.map { message in
             var value = message
             if let intent = reactions[message.id] { value.votes[uid] = intent.emoji }
             return value
         }
+        if messages != visible { messages = visible }
     }
     deinit { connectionTimeout?.cancel(); subscription?.remove() }
 }

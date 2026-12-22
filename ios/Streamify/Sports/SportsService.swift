@@ -315,7 +315,20 @@ struct SportsService: Sendable {
         let type = status.sportsObject("type")
         let dateText = raw.sportsText("date").isEmpty ? competition.sportsText("date") : raw.sportsText("date")
         let detail = type.sportsText("shortDetail").isEmpty ? type.sportsText("description") : type.sportsText("shortDetail")
-        let broadcasts = competition.sportsObjects("broadcasts").flatMap { $0["names"] as? [String] ?? [] }
+        let eventID = raw.sportsText("id")
+        let broadcastEntries = competition.sportsObjects("broadcasts") + competition.sportsObjects("geoBroadcasts")
+        var seenBroadcasts = Set<String>()
+        let broadcasts = broadcastEntries.flatMap { entry in
+            (entry["names"] as? [String] ?? []) + [entry.sportsObject("media").sportsText("shortName")]
+        }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seenBroadcasts.insert($0).inserted }
+        var broadcastLinks: [SportsBroadcastLink] = []
+        let espnNetwork = #"^(?:espn[+23u]?|espnews|espn deportes|accnx?|acc network(?: extra)?|secn\+?|sec network\+?)$"#
+        if league.isCollegeBasketball, Self.validEventID(eventID),
+           let channel = broadcasts.first(where: { $0.range(of: espnNetwork, options: [.regularExpression, .caseInsensitive]) != nil }),
+           let url = URL(string: "https://www.espn.com/watch/player/_/eventCalendarId/\(eventID)") {
+            broadcastLinks = [SportsBroadcastLink(label: channel, url: url)]
+        }
         var situation = competition.sportsObject("situation")
             .merging(raw.sportsObject("situation")) { _, latest in latest }
             .merging(situationOverride ?? [:]) { _, latest in latest }
@@ -326,10 +339,11 @@ struct SportsService: Sendable {
         if ["football", "basketball"].contains(league.sport), possessing.count == 1 {
             situation["competitorPossessionTeamID"] = possessing[0].sportsObject("team").sportsText("id")
         }
-        return SportsGame(eventID: raw.sportsText("id"), league: league, date: Self.parseDate(dateText), state: type.sportsText("state"),
+        return SportsGame(eventID: eventID, league: league, date: Self.parseDate(dateText), state: type.sportsText("state"),
                           status: detail, home: home, away: away, venue: competition.sportsObject("venue").sportsText("fullName"),
                           broadcasts: broadcasts.joined(separator: " · "), link: raw.sportsObjects("links").first?.sportsText("href") ?? "",
                           liveSituation: Self.liveSituation(situation, status: status, state: type.sportsText("state"), league: league, home: home, away: away),
+                          broadcastLinks: broadcastLinks,
                           endedAt: type.sportsText("state") == "post" ? Self.parseDate(competition.sportsText("endedAt")) ?? Self.parseDate(raw.sportsText("endedAt")) : nil)
     }
 
@@ -792,6 +806,7 @@ struct SportsService: Sendable {
         let header = response.sportsObject("header")
         var fresh = await summaryGame(response, fallback: game) ?? game
         if fresh.league == .nhl, fresh.isLive { fresh = await enrichHockey([fresh]).first ?? fresh }
+        fresh = await addingNecBroadcast(to: fresh)
         try Task.checkCancellation()
         let competitors = header.sportsObjects("competitions").first?.sportsObjects("competitors") ?? []
         let awayPeriods = competitors.first { $0.sportsText("homeAway") == "away" }?.sportsObjects("linescores") ?? []
@@ -903,7 +918,42 @@ struct SportsService: Sendable {
             throw SportsServiceError.invalidResponse
         }
         game.endedAt = game.endedAt ?? Self.summaryEnd(response, game: game)
-        return observePostgame([game])[0]
+        return observePostgame([await addingNecBroadcast(to: game)])[0]
+    }
+
+    private func addingNecBroadcast(to game: SportsGame) async -> SportsGame {
+        guard game.league.isCollegeBasketball, Self.validEventID(game.eventID),
+              game.broadcasts.range(of: #"\bNEC\s*Front\s*Row\b"#, options: [.regularExpression, .caseInsensitive]) != nil else { return game }
+        let address = "https://streamify.watch/api/game?league=\(game.league.rawValue)&gameId=\(game.eventID)"
+        guard let games = (try? await json(address)) as? [[String: Any]],
+              let match = games.first(where: { $0.sportsText("id") == game.eventID }),
+              let raw = match.sportsObjects("broadcastLinks").first(where: {
+                  $0.sportsText("url").range(of: #"^https://necfrontrow\.com/watch\.html\?e=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"#,
+                                             options: .regularExpression) != nil
+              }), let url = URL(string: raw.sportsText("url")) else { return game }
+        var result = game
+        result.broadcastLinks.removeAll { $0.url.host == "necfrontrow.com" }
+        result.broadcastLinks.append(SportsBroadcastLink(label: "NEC Front Row (free)", url: url))
+        return result
+    }
+
+    func watchSportsLink(for game: SportsGame) async -> SportsBroadcastLink? {
+        let slug: String
+        switch game.league {
+        case .ncaaw: slug = "wcbb"
+        case .ncaam: slug = "cbb"
+        case .nba, .nhl, .nfl: slug = game.league.rawValue
+        default: return nil
+        }
+        guard Self.validEventID(game.eventID), game.state == "pre" || game.state == "in",
+              let date = game.date, abs(date.timeIntervalSince(now())) <= 18 * 3600 else { return nil }
+        let address = "\(Self.cflAPI)/game?league=\(game.league.rawValue)&gameId=\(game.eventID)"
+        let expected = "https://watchsports.su/\(slug)/\(game.eventID)"
+        guard let games = (try? await json(address)) as? [[String: Any]],
+              let match = games.first(where: { $0.sportsText("id") == game.eventID }),
+              match.sportsObjects("broadcastLinks").contains(where: { $0.sportsText("url") == expected }),
+              let url = URL(string: expected) else { return nil }
+        return SportsBroadcastLink(label: "WatchSports", url: url)
     }
 
     func streams(_ input: SportsGame) async throws -> [SportsStream] {
@@ -935,13 +985,25 @@ struct SportsService: Sendable {
         let useLegacy = await SportsLegacySourceAvailability.shared.allows(legacyKey)
         return try await withThrowingTaskGroup(of: SportsSourceProviderResult.self) { group in
             var providers = [0, 1, 2, 3]
-            if game.league == .ncaaf { providers.append(4) }
+            if game.league == .ncaaf || game.league.isCollegeBasketball { providers.append(4) }
             if useLegacy { providers.append(5) }
-            if game.league.isCollegeBasketball { providers.insert(-1, at: 0) }
+            if game.league.isCollegeBasketball {
+                providers.insert(-1, at: 0)
+                providers.append(6)
+            }
+            if [.nba, .wnba, .nhl, .nfl, .mlb].contains(game.league), !game.isFinal {
+                providers.append(7)
+            }
+            if !game.league.isCollegeBasketball, !game.isFinal {
+                providers.append(8)
+            }
+            if [.nba, .nhl, .nfl, .ncaaf].contains(game.league), !game.isFinal {
+                providers.append(9)
+            }
             for provider in providers {
                 group.addTask {
                     do {
-                        let values = try await Self.withSourceDeadline(seconds: provider == -1 ? 14 : provider == 5 ? 3 : 6) {
+                        let values = try await Self.withSourceDeadline(seconds: provider == 6 ? 25 : provider == -1 ? 14 : provider == 5 ? 3 : 6) {
                             switch provider {
                             case -1: return try await self.officialCollegeStreams(game)
                             case 0: return try await self.timstStreams(game)
@@ -949,6 +1011,10 @@ struct SportsService: Sendable {
                             case 2: return try await StreamFreeProvider(session: self.session).streams(game)
                             case 3: return try await DaddyLiveProvider(session: self.session).streams(game)
                             case 4: return try await FoxTrendProvider(session: self.session).streams(game)
+                            case 6: return try await self.sharedCollegeStreams(game)
+                            case 7: return try await self.rockyStreams(game)
+                            case 8: return try await self.onDemandStreams(game)
+                            case 9: return try await self.embedSportexStreams(game)
                             default: return try await self.streamedStreams(game)
                             }
                         }
@@ -968,12 +1034,53 @@ struct SportsService: Sendable {
     }
 
     private func officialCollegeStreams(_ game: SportsGame) async throws -> [SportsStream] {
-        guard game.league.isCollegeBasketball, game.canWatch, Self.validEventID(game.eventID) else { return [] }
-        var components = URLComponents(string: "https://streamify.watch/api/official-streams")!
-        components.queryItems = [URLQueryItem(name: "league", value: game.league.rawValue), URLQueryItem(name: "gameId", value: game.eventID)]
+        Self.officialCollegeSources(try await streamAPIResponse(game, endpoint: "official-streams"), game: game)
+    }
+
+    private func sharedCollegeStreams(_ game: SportsGame) async throws -> [SportsStream] {
+        Self.sharedCollegeSources(try await streamAPIResponse(game, endpoint: "streams"), game: game)
+    }
+
+    private func rockyStreams(_ game: SportsGame) async throws -> [SportsStream] {
+        let values = try await streamAPIResponse(game, endpoint: "streams", provider: "rocky")
+        return values.compactMap { value in
+            let address = value.sportsText("embedUrl")
+            guard address.range(of: #"^https://rockyvideo\.st/fetch/rocky\.php\?hd=[1-9][0-9]*$"#, options: .regularExpression) != nil,
+                  let url = sportsHTTPSURL(address) else { return nil }
+            return SportsStream(title: value.sportsText("label"), url: url)
+        }
+    }
+
+    private func onDemandStreams(_ game: SportsGame) async throws -> [SportsStream] {
+        let values = try await streamAPIResponse(game, endpoint: "streams", provider: "ondemand")
+        return values.compactMap { value in
+            let address = value.sportsText("embedUrl")
+            guard address.range(of: #"^https://ondemand\.st/embed/\?id=[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"#, options: .regularExpression) != nil,
+                  let url = sportsHTTPSURL(address) else { return nil }
+            return SportsStream(title: "OnDemand", url: url)
+        }
+    }
+
+    private func embedSportexStreams(_ game: SportsGame) async throws -> [SportsStream] {
+        let values = try await streamAPIResponse(game, endpoint: "streams", provider: "esportex")
+        var seen = Set<URL>()
+        return values.prefix(5).compactMap { value in
+            let address = value.sportsText("embedUrl")
+            guard address.range(of: #"^https://streams\.esportex\.site/playb#[A-Za-z0-9+/]{4,300}={0,2}$"#, options: .regularExpression) != nil,
+                  let url = sportsHTTPSURL(address), seen.insert(url).inserted else { return nil }
+            return SportsStream(title: "EmbedSportex", url: url)
+        }
+    }
+
+    private func streamAPIResponse(_ game: SportsGame, endpoint: String, provider: String? = nil) async throws -> [[String: Any]] {
+        guard game.canWatch, Self.validEventID(game.eventID) else { return [] }
+        var components = URLComponents(string: "https://streamify.watch/api/" + endpoint)!
+        var query = [URLQueryItem(name: "league", value: game.league.rawValue), URLQueryItem(name: "gameId", value: game.eventID)]
+        if let provider { query.append(URLQueryItem(name: "provider", value: provider)) }
+        components.queryItems = query
         guard let url = components.url else { throw SportsServiceError.invalidURL }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.timeoutInterval = 13
+        request.timeoutInterval = provider != nil ? 5 : (endpoint == "streams" ? 24 : 13)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         // This verified lookup can include a cold publisher feed and watch page.
         // Keep its owned request separate from the normal eight-second cache cap.
@@ -983,7 +1090,23 @@ struct SportsService: Sendable {
         guard (200...299).contains(http.statusCode) else { throw SportsServiceError.unavailable(http.statusCode) }
         try Self.validateJSONResponse(data, response: http, requestedURL: url)
         guard let values = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw SportsServiceError.invalidResponse }
-        return Self.officialCollegeSources(values, game: game)
+        return values
+    }
+
+    /// The account-free shared resolver verifies the exact league and ESPN
+    /// event. Consume its returned embeds only when the user requests Watch.
+    static func sharedCollegeSources(_ values: [[String: Any]], game: SportsGame) -> [SportsStream] {
+        guard game.league.isCollegeBasketball, game.canWatch else { return [] }
+        var seen = Set<URL>()
+        return Array(values.prefix(64)).compactMap { value in
+            guard let raw = value["embedUrl"] as? String, raw.utf8.count <= 4096,
+                  !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                  let url = sportsHTTPSURL(raw), url.port == nil || url.port == 443, seen.insert(url).inserted else { return nil }
+            let label = (value["label"] as? String ?? "College basketball")
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return SportsStream(title: label.isEmpty ? "College basketball" : String(label.prefix(140)),
+                url: url, stableID: "college-api:\(game.id):\(url.absoluteString)")
+        }
     }
 
     /// The first-party endpoint verifies publisher, fixture and live/embeddable
@@ -999,7 +1122,9 @@ struct SportsService: Sendable {
         guard game.league.isCollegeBasketball, game.canWatch else { return [] }
         var seen = Set<URL>()
         return Array(values.prefix(8)).compactMap { value in
-            guard let raw = value["embedUrl"] as? String, let url = officialCollegeEmbed(raw), seen.insert(url).inserted else { return nil }
+            guard let raw = value["embedUrl"] as? String else { return nil }
+            let swac = raw.range(of: #"^https://tv\.swac\.org/embed/[0-9a-f]{32}$"#, options: .regularExpression) != nil
+            guard let url = officialCollegeEmbed(raw) ?? (swac ? URL(string: raw) : nil), seen.insert(url).inserted else { return nil }
             let label = (value["label"] as? String ?? "Official · College basketball")
                 .split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return SportsStream(title: label.isEmpty ? "Official · College basketball" : String(label.prefix(140)),

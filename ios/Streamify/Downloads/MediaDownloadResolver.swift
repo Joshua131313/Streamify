@@ -12,8 +12,33 @@ struct MediaDownloadResolver {
         self.sourceValidator = sourceValidator
     }
 
+    /// Keep optional English captions beside the saved anime video. This is the
+    /// same exact-episode caption endpoint used by the web downloads.
+    static func animeEnglishCaptions(identity: AnimeFileIdentity) async throws -> Data {
+        guard identity.isValid else { throw MediaDownloadResolutionError.unverifiedAnimeEpisode }
+        let televisionEpisode = identity.kind == .tv ? "&season=\(identity.season)&episode=\(identity.episode)" : ""
+        let endpoint = "https://streamify.watch/api/media-download?source=captions&kind=\(identity.kind.rawValue)&id=\(identity.id)&quality=720\(televisionEpisode)"
+        guard let url = URL(string: endpoint) else { throw MediaDownloadResolutionError.invalidResponse }
+        let limit = 512 * 1024
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 7)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request, delegate: DownloadMetadataRedirectPolicy())
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
+              http.mimeType == "text/plain", response.expectedContentLength <= Int64(limit) else {
+            throw MediaDownloadResolutionError.invalidResponse
+        }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw MediaDownloadResolutionError.invalidResponse }
+            data.append(byte)
+        }
+        _ = try OfflineSubtitleTrack.parse(data: data)
+        return data
+    }
+
     func resolve(media: MediaItem, season: Int = 1, episode: Int = 1,
-                 maximumQuality: Int = 1080, excludingSources: Set<String> = []) async throws -> ResolvedMediaDownload {
+                 maximumQuality: Int = 1080, excludingSources: Set<String> = [],
+                 allowLowerQuality: Bool = false) async throws -> ResolvedMediaDownload {
         try Task.checkCancellation()
         guard media.id > 0, media.kind == .movie || media.kind == .tv else {
             throw MediaDownloadResolutionError.unsupportedMedia
@@ -21,10 +46,9 @@ struct MediaDownloadResolver {
         guard media.kind != .tv || (season > 0 && episode > 0) else {
             throw MediaDownloadResolutionError.invalidEpisode
         }
-        // The quality picker is an exact choice. Compatibility checks must not
-        // silently turn a selected 1080p download into a different resolution.
-        let qualities = [1080, 720, 480, 360].filter { $0 == maximumQuality }
-        guard !qualities.isEmpty else { throw MediaDownloadResolutionError.qualityUnavailable }
+        let tiers = [1080, 720, 480, 360]
+        guard tiers.contains(maximumQuality) else { throw MediaDownloadResolutionError.qualityUnavailable }
+        let qualities = tiers.filter { allowLowerQuality ? $0 <= maximumQuality : $0 == maximumQuality }
 
         var tokenAddress = URLComponents()
         tokenAddress.scheme = "https"
@@ -65,8 +89,7 @@ struct MediaDownloadResolver {
         var sourceFailure: Error?
         var checkedSources = Set<URL>()
         for quality in qualities {
-            // Only URLs actually returned for the exact selected quality are
-            // candidates. Never synthesize a CDN URL or inspect lower tiers.
+            // Each candidate URL must come from the selected provider tier.
             let entries = (available[String(quality)] as? [[String: Any]])
                 ?? (available[String(quality)] as? [String: Any]).map { [$0] } ?? []
             for item in entries.prefix(4) {
@@ -90,7 +113,14 @@ struct MediaDownloadResolver {
                     if let sourceValidator { try await sourceValidator(url) }
                     else {
                         let metadata = try await DownloadSourceProbe(session: session).inspect(candidate)
-                        try OfflineVideoValidation.requireQuality(quality, width: metadata.width, height: metadata.height)
+                        if allowLowerQuality {
+                            guard let measured = qualities.first(where: { tier in
+                                (try? OfflineVideoValidation.requireQuality(tier, width: metadata.width, height: metadata.height)) != nil
+                            }) else { throw OfflineVideoError.qualityMismatch }
+                            candidate.quality = measured
+                        } else {
+                            try OfflineVideoValidation.requireQuality(quality, width: metadata.width, height: metadata.height)
+                        }
                         candidate.actualWidth = metadata.width
                         candidate.actualHeight = metadata.height
                         candidate.actualCodecs = metadata.codecs

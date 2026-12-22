@@ -10,7 +10,7 @@ struct FoxTrendProvider: Sendable {
     static let schedule = URL(string: "https://crackstreams.st/")!
 
     func streams(_ game: SportsGame) async throws -> [SportsStream] {
-        guard game.league == .ncaaf, game.canWatch else { return [] }
+        guard game.league == .ncaaf || game.league.isCollegeBasketball, game.canWatch else { return [] }
         let html = try await document(Self.schedule, lifetime: 30)
         guard let path = try Self.eventPath(in: html, game: game, now: now()),
               let eventURL = URL(string: "https://crackstreams.st" + path) else { return [] }
@@ -44,7 +44,8 @@ struct FoxTrendProvider: Sendable {
     }
 
     static func eventPath(in html: String, game: SportsGame, now: Date) throws -> String? {
-        guard game.league == .ncaaf, html.utf8.count <= 2 * 1024 * 1024, let start = game.date else { return nil }
+        guard game.league == .ncaaf || game.league.isCollegeBasketball,
+              html.utf8.count <= 2 * 1024 * 1024, let start = game.date else { return nil }
         let pattern = #"(?is)<script\b(?=[^>]*\bid\s*=\s*["']searchIndex["'])(?=[^>]*\btype\s*=\s*["']application/json["'])[^>]*>(.*?)</script\s*>"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),

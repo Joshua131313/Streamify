@@ -1,17 +1,21 @@
 import SwiftUI
 import WebKit
 
-/// An inline muted preview, with the provider's controls inside the video.
+/// An inline preview that starts muted.
 struct TrailerPreview: View {
     let url: URL?
     let poster: URL?
     let active: Bool
     var height: CGFloat = 240
+    var autoplayDelay: Duration = .zero
+    var showAudioControl = false
+    var fallbackURL: URL?
 
     var body: some View {
         Group {
             if let identifier = TrailerDocument.videoID(from: url) {
-                TrailerPreviewPlayer(videoID: identifier, poster: poster, active: active, height: height).id(identifier)
+                TrailerPreviewPlayer(videoID: identifier, poster: poster, active: active, height: height, autoplayDelay: autoplayDelay,
+                    showAudioControl: showAudioControl, fallbackURL: fallbackURL).id(identifier)
             } else {
                 RemoteArtwork(url: poster).frame(height: height).clipped().accessibilityHidden(true)
             }
@@ -26,20 +30,61 @@ private struct TrailerPreviewPlayer: View {
     let poster: URL?
     let active: Bool
     let height: CGFloat
+    let autoplayDelay: Duration
+    let showAudioControl: Bool
+    let fallbackURL: URL?
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = TrailerPreviewModel()
     @State private var visible = false
+    @State private var autoplayReady = false
 
-    private var shouldPlay: Bool { active && visible && scenePhase == .active }
+    private var canPreview: Bool { active && visible && scenePhase == .active }
+    private var shouldPlay: Bool { canPreview && (autoplayDelay == .zero || autoplayReady) }
 
     var body: some View {
         ZStack {
-            RemoteArtwork(url: poster).accessibilityHidden(true)
-            TrailerWebView(videoID: videoID, active: shouldPlay, model: model)
+            if !showAudioControl { RemoteArtwork(url: poster).accessibilityHidden(true) }
+            TrailerWebView(videoID: videoID, active: shouldPlay, showPlayerControls: !showAudioControl, model: model)
+                .allowsHitTesting(!showAudioControl)
+            if showAudioControl && (!model.started || model.state == .failed || model.state == .ended) {
+                RemoteArtwork(url: poster).allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
         .frame(height: height).clipped()
+        .overlay(alignment: .topTrailing) {
+            if shouldPlay && showAudioControl {
+                if model.started && model.state != .failed && model.state != .ended {
+                    Button { model.muted.toggle() } label: {
+                        controlIcon(model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    }
+                    .buttonStyle(HapticPlainButtonStyle())
+                    .accessibilityLabel(model.muted ? "Unmute trailer" : "Mute trailer")
+                    .accessibilityIdentifier("trailer-mute")
+                    .padding(12)
+                } else if model.state == .failed, let fallbackURL {
+                    Link(destination: fallbackURL) { controlIcon("play.circle") }
+                        .accessibilityLabel("Watch the official trailer").padding(12)
+                }
+            }
+        }
         .onAppear { visible = true }
         .onDisappear { visible = false }
+        .task(id: canPreview) {
+            guard canPreview && autoplayDelay > .zero && !autoplayReady else { return }
+            do { try await Task.sleep(for: autoplayDelay) } catch { return }
+            autoplayReady = true
+        }
+        .task(id: shouldPlay) {
+            guard shouldPlay && showAudioControl && !model.started else { return }
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            if !model.started { model.state = .failed }
+        }
+    }
+
+    private func controlIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(.white).frame(width: 44, height: 44)
+            .background(.black.opacity(0.60), in: Circle())
     }
 }
 
@@ -70,6 +115,7 @@ enum TrailerPlaybackState: Equatable {
 @MainActor
 private final class TrailerPreviewModel: ObservableObject {
     @Published var state = TrailerPlaybackState.loading
+    @Published var started = false
     @Published var muted = true
     @Published var replay = 0
 }
@@ -124,10 +170,10 @@ enum TrailerDocument {
         return URL(string: "https://\(valid ? value : "com.streamify.app")/")!
     }
 
-    static func document(videoID: String, bundleIdentifier: String?, token: String) -> String? {
+    static func document(videoID: String, bundleIdentifier: String?, token: String, showPlayerControls: Bool = true) -> String? {
         guard validID(videoID) else { return nil }
         let origin = origin(bundleIdentifier: bundleIdentifier).absoluteString
-        guard let data = try? JSONSerialization.data(withJSONObject: ["id": videoID, "origin": origin, "token": token], options: [.sortedKeys]),
+        guard let data = try? JSONSerialization.data(withJSONObject: ["id": videoID, "origin": origin, "token": token, "controls": showPlayerControls ? 1 : 0], options: [.sortedKeys]),
               let json = String(data: data, encoding: .utf8) else { return nil }
         let configuration = json.replacingOccurrences(of: "<", with: "\\u003c").replacingOccurrences(of: ">", with: "\\u003e")
             .replacingOccurrences(of: "&", with: "\\u0026").replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
@@ -137,7 +183,7 @@ enum TrailerDocument {
         function report(event,value){window.webkit.messageHandlers.trailer.postMessage({token:config.token,event:event,value:value});}
         function control(){if(!ready)return;if(wanted&&!ended)player.playVideo();else player.pauseVideo();}
         window.streamifyTrailer={setWanted:function(value){wanted=value===true;control();},setMuted:function(value){muted=value===true;if(ready){muted?player.mute():player.unMute();lastMuted=muted;report('muted',muted);}},replay:function(){if(ready&&wanted){ended=false;player.seekTo(0,true);player.playVideo();}},destroy:function(){wanted=false;clearInterval(timer);if(ready){player.pauseVideo();player.destroy();}ready=false;}};
-        function onYouTubeIframeAPIReady(){player=new YT.Player('player',{videoId:config.id,width:'100%',height:'100%',playerVars:{playsinline:1,controls:1,rel:0,autoplay:0,origin:config.origin,widget_referrer:config.origin},events:{onReady:function(){ready=true;player.mute();report('ready');timer=setInterval(function(){if(!ready)return;const next=player.isMuted();if(next!==lastMuted){lastMuted=next;muted=next;report('muted',next);}},1000);},onStateChange:function(event){ended=event.data===0;report('state',event.data);if(event.data===1&&!wanted)player.pauseVideo();},onError:function(event){wanted=false;report('error',event.data);},onAutoplayBlocked:function(){wanted=false;report('blocked');}}});}
+        function onYouTubeIframeAPIReady(){player=new YT.Player('player',{videoId:config.id,width:'100%',height:'100%',playerVars:{playsinline:1,controls:config.controls,rel:0,autoplay:0,origin:config.origin,widget_referrer:config.origin},events:{onReady:function(){ready=true;player.mute();report('ready');timer=setInterval(function(){if(!ready)return;const next=player.isMuted();if(next!==lastMuted){lastMuted=next;muted=next;report('muted',next);}},1000);},onStateChange:function(event){ended=event.data===0;report('state',event.data);if(event.data===1&&!wanted)player.pauseVideo();},onError:function(event){wanted=false;report('error',event.data);},onAutoplayBlocked:function(){wanted=false;report('blocked');}}});}
         window.addEventListener('pagehide',function(){window.streamifyTrailer.setWanted(false);});
         </script><script src="https://www.youtube.com/iframe_api" onerror="report('error');"></script></body></html>
         """
@@ -147,6 +193,7 @@ enum TrailerDocument {
 private struct TrailerWebView: UIViewRepresentable {
     let videoID: String
     let active: Bool
+    let showPlayerControls: Bool
     @ObservedObject var model: TrailerPreviewModel
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
@@ -172,7 +219,8 @@ private struct TrailerWebView: UIViewRepresentable {
             return web
         }
         #endif
-        if let html = TrailerDocument.document(videoID: videoID, bundleIdentifier: bundleIdentifier, token: context.coordinator.token) {
+        if let html = TrailerDocument.document(videoID: videoID, bundleIdentifier: bundleIdentifier, token: context.coordinator.token,
+            showPlayerControls: showPlayerControls) {
             web.loadHTMLString(html, baseURL: TrailerDocument.origin(bundleIdentifier: bundleIdentifier))
         }
         return web
@@ -244,6 +292,7 @@ private struct TrailerWebView: UIViewRepresentable {
                   body["token"] as? String == token, let event = body["event"] as? String else { return }
             if event == "muted", let muted = body["value"] as? Bool { model.muted = muted; sentMuted = muted; return }
             model.state.receive(event: event, value: body["value"] as? Int)
+            if model.state == .playing && !model.started { model.started = true }
             if event == "ready" { timeout?.cancel(); timeout = nil; sentActive = nil; sentMuted = nil }
             if model.state == .failed { pause() }
         }

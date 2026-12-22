@@ -17,10 +17,14 @@ struct AccountIdentity: Equatable, Sendable {
     func register(email: String, password: String) async throws
     func signOut() async throws
     func resetPassword(email: String) async throws
+    func approveDevice(code: String) async throws
+    func signInWithDevice(token: String) async throws
 }
 
 extension AccountAuthClient {
     func signInWithGoogle() async throws { throw AccountError.unavailable }
+    func approveDevice(code: String) async throws { throw AccountError.unavailable }
+    func signInWithDevice(token: String) async throws { throw AccountError.unavailable }
 }
 
 struct AccountHomeIntent: Equatable {
@@ -79,6 +83,58 @@ struct AccountHomeIntent: Equatable {
         try await AccountAuthGate.perform { try self.auth().signOut(); GoogleAccountSignIn.signOut() }
     }
     func resetPassword(email: String) async throws { try await auth().sendPasswordReset(withEmail: email) }
+
+    func approveDevice(code: String) async throws {
+        guard let user = try auth().currentUser, !user.isAnonymous else { throw DeviceLinkError(status: 401) }
+        let token = try await user.getIDToken(forcingRefresh: true)
+        guard try auth().currentUser?.uid == user.uid else { throw DeviceLinkError(status: 401) }
+        let _: DeviceLinkAPI.Status = try await DeviceLinkAPI.send("approve", code: code, token: token)
+    }
+
+    func signInWithDevice(token: String) async throws {
+        try await AccountAuthGate.perform {
+            let auth = try self.auth()
+            guard auth.currentUser?.isAnonymous != false else { throw DeviceLinkError(status: 409) }
+            _ = try await auth.signIn(withCustomToken: token)
+        }
+    }
+}
+
+struct DeviceLinkError: LocalizedError {
+    let status: Int
+    var errorDescription: String? {
+        switch status {
+        case 401: "Your account could not be verified. Sign in again and retry."
+        case 409: "This code has already been used or cancelled. Get a new code on your TV."
+        case 410: "This code has expired. Get a new code on your TV."
+        case 429: "Too many attempts. Wait a minute and try again."
+        default: "Phone sign-in is temporarily unavailable. Try again later."
+        }
+    }
+}
+
+enum DeviceLinkAPI {
+    struct Pairing: Decodable {
+        let code: String, secret: String
+        let expiresAt: Double, interval: UInt64
+        var displayedCode: String { "\(code.prefix(5))-\(code.suffix(5))" }
+    }
+    struct Status: Decodable { let status: String; let token: String? }
+    static func send<Result: Decodable>(_ action: String, code: String? = nil, secret: String? = nil, token: String? = nil) async throws -> Result {
+        guard let url = URL(string: "https://streamify.watch/api/device-auth/\(action)") else { throw DeviceLinkError(status: 503) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        var body: [String: String] = [:]
+        body["code"] = code
+        body["secret"] = secret
+        request.httpBody = try JSONEncoder().encode(body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 503
+        guard (200..<300).contains(status) else { throw DeviceLinkError(status: status) }
+        return try JSONDecoder().decode(Result.self, from: data)
+    }
 }
 
 enum AccountError: LocalizedError {
@@ -127,6 +183,8 @@ enum AccountError: LocalizedError {
         }
     }
     func signInWithGoogle() async { await perform(openHome: true) { try await self.client.signInWithGoogle() } }
+    func signInWithDevice(token: String) async { await perform(openHome: true) { try await self.client.signInWithDevice(token: token) } }
+    func approveDevice(code: String) async throws { try await client.approveDevice(code: code) }
     func consumeHomeIntent(_ id: UUID) { if homeIntent?.id == id { homeIntent = nil } }
     func signOut() async { await perform { try await self.client.signOut() } }
     func resetPassword(email: String) async {

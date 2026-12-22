@@ -60,6 +60,16 @@ final class DaddyLiveProviderTests: XCTestCase {
         }
     }
 
+    func testNCAABWLabelOnlyMatchesThePublishedWomensMatchup() {
+        let women = DaddyFixture.game(.ncaaw, away: "UConn Huskies", home: "LSU Tigers")
+        let men = DaddyFixture.game(.ncaam, away: women.away.name, home: women.home.name)
+        let html = DaddyFixture.home(women, title: "🏀 NCAAB W : LSU Tigers 🇺🇸 vs UConn Huskies 🇺🇸")
+        XCTAssertEqual(channels(html, women).map(\.title), ["Main"])
+        XCTAssertTrue(channels(html, men).isEmpty)
+        XCTAssertTrue(channels(html.replacingOccurrences(of: "LSU Tigers", with: "Auburn Tigers"), women).isEmpty)
+        XCTAssertTrue(channels(html.replacingOccurrences(of: "02:00", with: "08:00"), women).isEmpty)
+    }
+
     func testHTMLApostrophesAccentEntitiesAndOrdinalHeadingsAreDecoded() {
         let game = DaddyFixture.game(.nhl, away: "Montréal Canadiens", home: "St. John's IceCaps")
         let html = DaddyFixture.home(game, title: "NHL : Montr&eacute;al Canadiens vs St. John&#039;s IceCaps",

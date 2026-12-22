@@ -60,6 +60,10 @@ struct HomeView: View {
     }
 
     var body: some View {
+        let now = Date()
+        let continueWatching = Array(library.history.lazy.filter {
+            CatalogReleasePolicy.canContinueWatching($0, now: now)
+        }.prefix(12))
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 ScrollView(.horizontal) {
@@ -67,6 +71,8 @@ struct HomeView: View {
                         categoryLink("Shows", kind: .tv)
                         categoryLink("Movies", kind: .movie)
                         categoryLink("Anime", kind: .anime)
+                        NavigationLink { UpcomingView() } label: { shortcutLabel("Upcoming") }
+                            .buttonStyle(HapticPlainButtonStyle()).accessibilityIdentifier("home-upcoming")
                         Button(action: openSports) { shortcutLabel("Live sports") }.buttonStyle(HapticPlainButtonStyle())
                     }.padding(.horizontal, 16)
                 }.scrollIndicators(.hidden)
@@ -91,7 +97,7 @@ struct HomeView: View {
                             }
                         }
                 }
-                if library.history.contains(where: { !$0.completed }) { ContinueWatchingRail() }
+                if !continueWatching.isEmpty { ContinueWatchingRail(entries: continueWatching) }
                 Button(action: openSports) {
                     HStack(spacing: 14) {
                         Image(systemName: "basketball.fill").font(.title2).foregroundStyle(AppTheme.muted)
@@ -104,6 +110,9 @@ struct HomeView: View {
                 }.buttonStyle(HapticCardButtonStyle(cornerRadius: 16)).padding(.horizontal, 20)
 
                 PosterRail(title: "TOP 10 Today", items: Array(model.trending.prefix(10)), ranked: true)
+                if !settings.tmdbToken.isEmpty {
+                    BrowseByProviderRail()
+                }
                 PosterRail(title: "Popular shows", items: model.shows)
                 PosterRail(title: "Top rated movies", items: model.movies)
                 if !settings.tmdbToken.isEmpty {
@@ -440,17 +449,20 @@ private struct TabletHeroLayout: Layout {
 }
 
 private struct ContinueWatchingRail: View {
+    let entries: [WatchEntry]
     @EnvironmentObject private var library: LibraryStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: WatchEntry?
     @State private var selectedDetails: MediaItem?
     @State private var playbackOrigin: MediaPlaybackOrigin?
+    @State private var hoveredEntry: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeading(title: "Continue watching").padding(.horizontal, 16)
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(library.history.filter { !$0.completed }.prefix(12))) { entry in
+                    ForEach(entries) { entry in
                         MediaPlaybackOriginCard { origin in
                         VStack(alignment: .leading, spacing: 8) {
                             Button { playbackOrigin = origin; selected = entry } label: {
@@ -459,8 +471,11 @@ private struct ContinueWatchingRail: View {
                                     .overlay {
                                         Image(systemName: "play.fill").font(.body)
                                             .frame(width: 38, height: 38).foregroundStyle(.white)
-                                            .background(.black.opacity(0.65), in: Circle())
-                                            .overlay { Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1) }
+                                            .background(.black.opacity(hoveredEntry == entry.id ? 0.85 : 0.65), in: Circle())
+                                            .overlay { Circle().strokeBorder(.white.opacity(hoveredEntry == entry.id ? 1 : 0.8), lineWidth: 1) }
+                                            .scaleEffect(hoveredEntry == entry.id && !reduceMotion ? 1.1 : 1)
+                                            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredEntry == entry.id)
+                                            .allowsHitTesting(false)
                                     }
                                     .overlay(alignment: .bottom) {
                                         if entry.durationSeconds > 0 {
@@ -475,7 +490,12 @@ private struct ContinueWatchingRail: View {
                                     }
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                                     .contentShape(RoundedRectangle(cornerRadius: 12))
-                            }.buttonStyle(HapticCardButtonStyle(cornerRadius: 12)).accessibilityLabel("Resume \(entry.media.title)")
+                            }.buttonStyle(HapticCardButtonStyle(cornerRadius: 12))
+                                .onHover { hovering in
+                                    if hovering { hoveredEntry = entry.id }
+                                    else if hoveredEntry == entry.id { hoveredEntry = nil }
+                                }
+                                .accessibilityLabel("Resume \(entry.media.title)")
                             Text(entry.media.title).font(.subheadline.weight(.medium)).lineLimit(1)
                             Text(watchSubtitle(entry)).font(.caption2).foregroundStyle(AppTheme.muted).lineLimit(1)
                         }.frame(width: 184)
@@ -490,6 +510,7 @@ private struct ContinueWatchingRail: View {
                 }.padding(.horizontal, 16)
             }.scrollIndicators(.hidden)
         }
+        .onDisappear { hoveredEntry = nil }
         .fullScreenCover(item: $selected) { MediaPlayerView(media: $0.media, season: $0.season, episode: $0.episode, origin: playbackOrigin) }
         .fullScreenCover(item: $selectedDetails) { media in
             NavigationStack { MediaDetailView(media: media) }.presentationBackground(AppTheme.canvas)
@@ -501,6 +522,67 @@ private struct ContinueWatchingRail: View {
         guard entry.durationSeconds > 0 else { return episode + "Recently watched" }
         let minutes = Int(ceil(max(0, entry.durationSeconds - entry.positionSeconds) / 60))
         return episode + "\(minutes) min left"
+    }
+}
+
+private struct BrowseByProviderRail: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @State private var logoPaths: [Int: String] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeading(title: "Browse by Provider").padding(.horizontal, 16)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(CatalogWatchProvider.browse) { provider in
+                        NavigationLink {
+                            BrowseView(initialKind: .movie, initialProvider: provider)
+                                .navigationTitle("Browse").navigationBarTitleDisplayMode(.inline)
+                                .toolbar(.visible, for: .navigationBar)
+                                .background { StreamifyRootBackdrop() }
+                        } label: {
+                            CatalogProviderTile(provider: provider, logoPath: logoPaths[provider.id], size: 66)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(HapticPlainButtonStyle())
+                        .accessibilityLabel(provider.name)
+                        .accessibilityIdentifier("home-choice-provider-\(provider.id)")
+                    }
+                }.padding(.horizontal, 16)
+            }.scrollIndicators(.hidden)
+        }
+        .task(id: settings.tmdbToken) {
+            let logos = try? await settings.client.providerLogoPaths(kind: .movie)
+            if !Task.isCancelled { logoPaths = logos ?? [:] }
+        }
+    }
+}
+
+private struct CatalogProviderTile: View {
+    let provider: CatalogWatchProvider
+    let logoPath: String?
+    let size: CGFloat
+    var selected: Bool? = nil
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let pixelWidth = size * displayScale
+        let imageSize = pixelWidth <= 92 ? "w92" : pixelWidth <= 185 ? "w185" : "w300"
+        let shape = RoundedRectangle(cornerRadius: 10)
+        Group {
+            if let logoPath, let url = catalogImageURL(logoPath, size: imageSize) {
+                RemoteArtwork(url: url)
+            } else {
+                Text(provider.shortName).font(.caption2.weight(.bold)).multilineTextAlignment(.center)
+            }
+        }
+        .foregroundStyle(AppTheme.foreground)
+        .frame(width: size, height: size)
+        .background(AppTheme.foreground.opacity(0.08), in: shape)
+        .clipShape(shape)
+        .opacity(selected == false ? 0.62 : 1)
+        .padding(3)
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(selected == true ? AppTheme.foreground : .clear, lineWidth: 2) }
     }
 }
 
@@ -519,20 +601,32 @@ private struct DiscoveryRail: View {
     @State private var error: String?
     @State private var retry = 0
     @State private var requestID = UUID()
-    private let providers = [(8, "Netflix"), (9, "Prime"), (337, "Disney+"), (350, "Apple TV"), (15, "Hulu"), (531, "Paramount+")]
+    @State private var providerLogos: [Int: String] = [:]
+    private let providers = CatalogWatchProvider.featured
     private let genres = [(28, "Action"), (12, "Adventure"), (35, "Comedy"), (18, "Drama"), (14, "Fantasy"), (27, "Horror"), (878, "Sci-Fi")]
+
+    private var heading: String {
+        guard mode == .provider, let selected = providers.first(where: { $0.id == provider }) else { return title }
+        return "\(title) \(selected.name)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
-                    SectionHeading(title: title).fixedSize(horizontal: true, vertical: false)
+                    SectionHeading(title: heading).fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 6)
                     controls.fixedSize(horizontal: true, vertical: false)
+                    if mode == .provider { providerChoices.fixedSize(horizontal: true, vertical: false) }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    SectionHeading(title: title)
-                    ScrollView(.horizontal) { controls }.scrollIndicators(.hidden)
+                    SectionHeading(title: heading)
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            controls
+                            if mode == .provider { providerChoices }
+                        }
+                    }.scrollIndicators(.hidden)
                 }
             }.padding(.horizontal, 16)
             if loading && items.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(24) }
@@ -543,6 +637,30 @@ private struct DiscoveryRail: View {
             }
         }
         .task(id: "\(settings.tmdbToken)-\(kind.rawValue)-\(provider)-\(genre)-\(library.favoriteGenres)-\(retry)") { await load() }
+        .task(id: "\(settings.tmdbToken)-\(kind.rawValue)") {
+            guard mode == .provider else { return }
+            let logos = try? await settings.client.providerLogoPaths(kind: kind)
+            if !Task.isCancelled { providerLogos = logos ?? [:] }
+        }
+    }
+
+    private var providerChoices: some View {
+        HStack(spacing: 6) {
+            ForEach(providers) { option in
+                let selected = option.id == provider
+                Button {
+                    provider = option.id
+                } label: {
+                    CatalogProviderTile(provider: option, logoPath: providerLogos[option.id], size: 42, selected: selected)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(option.name)
+                .accessibilityIdentifier("home-quick-provider-\(option.id)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .buttonStyle(HapticPlainButtonStyle())
+        .foregroundStyle(AppTheme.foreground)
     }
 
     private var controls: some View {
@@ -552,13 +670,6 @@ private struct DiscoveryRail: View {
             } label: { compactChoiceLabel(kind == .movie ? "Movies" : "Series") }
                 .accessibilityLabel("Media type, \(kind == .movie ? "Movies" : "Series")")
                 .accessibilityIdentifier("home-choice-media-\(mode)")
-            if mode == .provider {
-                Menu {
-                    Picker("Provider", selection: $provider) { ForEach(providers, id: \.0) { Text($0.1).tag($0.0) } }
-                } label: { compactChoiceLabel(providers.first { $0.0 == provider }?.1 ?? "Provider") }
-                    .accessibilityLabel("Provider, \(providers.first { $0.0 == provider }?.1 ?? "Choose provider")")
-                    .accessibilityIdentifier("home-choice-provider")
-            }
             if mode == .genre {
                 Menu {
                     Picker("Genre", selection: $genre) {
