@@ -48,7 +48,9 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
     }
 
     private var supportsVideo: Bool {
+        #if compiler(>=6.3)
         if #available(iOS 26.4, *) { return sessionConfiguration?.supportsVideoPlayback == true }
+        #endif
         return false
     }
 
@@ -97,6 +99,7 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
         controlItem?.setText(snapshot.isPlaying ? "Pause" : "Play")
         controlItem?.setImage(UIImage(systemName: snapshot.isPlaying ? "pause.fill" : "play.fill"))
         controlItem?.isEnabled = snapshot.isReady
+        #if compiler(>=6.3)
         if #available(iOS 26.4, *) {
             // The system owns video availability (including driving lockout).
             // The handler controls our existing player; do not also issue an
@@ -106,6 +109,7 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
                 elapsedTime: CMTime(seconds: snapshot.elapsedTime, preferredTimescale: 600),
                 duration: CMTime(seconds: snapshot.duration, preferredTimescale: 600))
         }
+        #endif
     }
 
     private func showInformation(_ text: String, detail: String) {
